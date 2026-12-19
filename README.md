@@ -54,9 +54,21 @@ Put your real midgame/endgame photos into `data/raw/test_boards/` across 3 diffi
 - **Medium:** Pieces randomly rotated (0°–360°) & slightly off-intersection
 - **Hard:** Tilted camera angle (~25°–35°), shadows, or glossy glare
 
-### Step C — Run Midgame Inference & Best-Move Advisor
+### Step C — Hands-Free Live Camera Assistant (Web App or Native Webcam)
+**Option 1 — Live Browser Web App (Recommended — AR arrow over 30 FPS live video!):**
 ```powershell
-python scripts/infer_board.py --image data/raw/test_boards/midgame1.jpg --side red
+python app/live_web_app.py --port 8000
+```
+Open **`http://127.0.0.1:8000`** in Chrome/Edge, point your webcam (or phone via DroidCam/Iriun) at the match, pick **Red / Black**, and it automatically scans every ~1 second and projects the glowing green best-move arrow onto the live feed (no clicking required!).
+
+**Option 2 — Native OpenCV Desktop Webcam Window:**
+```powershell
+python scripts/live_camera.py --camera 0 --side red
+```
+
+**Option 3 — Single Photo CLI:**
+```powershell
+python scripts/infer_board.py --image data/raw/test_boards/medium_01.jpg --side red --recognizer sift
 ```
 - Prints **piece counts**, **Xiangqi FEN**, and the **recommended best move** (uses `engines/pikafish.exe` if present, or the built-in pure-Python Xiangqi Alpha-Beta engine automatically).
 - Saves an annotated board overlay with a **green best-move arrow** to `outputs/infer_result.png`.

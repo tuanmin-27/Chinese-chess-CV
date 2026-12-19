@@ -41,6 +41,7 @@ class PipelineResult:
 
     warped_bgr: np.ndarray
     annotated_bgr: np.ndarray
+    ar_bgr: np.ndarray
     corners: np.ndarray
     corner_method: str
     detections: List[DetectedPiece]
@@ -50,6 +51,46 @@ class PipelineResult:
     piece_counts: Dict[str, int]
     latency_ms: float
     move_advice: Optional[MoveAdvice] = None
+
+
+def draw_ar_overlay(
+    raw_bgr: np.ndarray,
+    H_inv: np.ndarray,
+    geom: BoardGeometry,
+    board: List[List[Optional[str]]],
+    move_advice: Optional[MoveAdvice] = None,
+) -> np.ndarray:
+    """Project board grid outline & best-move arrow back onto the original camera frame via H_inv (Chap 04)."""
+    ar = raw_bgr.copy()
+
+    # Project the 4 outer grid corners back onto the raw camera image
+    grid_quad = geom.outer_grid_corners().reshape(-1, 1, 2).astype(np.float32)
+    cam_quad = cv2.perspectiveTransform(grid_quad, H_inv).reshape(4, 2).astype(np.int32)
+    cv2.polylines(ar, [cam_quad], isClosed=True, color=(0, 230, 110), thickness=3, lineType=cv2.LINE_AA)
+
+    # Project detected piece badges lightly onto the camera view
+    pts_rc = [(r, c, board[r][c]) for r in range(BOARD_ROWS) for c in range(BOARD_COLS) if board[r][c] is not None]
+    if pts_rc:
+        warped_pts = np.array([geom.intersection_xy(r, c) for r, c, _ in pts_rc], dtype=np.float32).reshape(-1, 1, 2)
+        cam_pts = cv2.perspectiveTransform(warped_pts, H_inv).reshape(-1, 2)
+        for (_, _, code), (x, y) in zip(pts_rc, cam_pts):
+            col = (40, 40, 235) if piece_color(code) == "red" else (220, 140, 20)
+            cv2.circle(ar, (int(round(x)), int(round(y))), 11, col, -1)
+            cv2.putText(ar, code, (int(round(x)) - 6, int(round(y)) + 5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 2, cv2.LINE_AA)
+
+    if move_advice is not None:
+        w_pts = np.array(
+            [geom.intersection_xy(*move_advice.from_rc), geom.intersection_xy(*move_advice.to_rc)],
+            dtype=np.float32,
+        ).reshape(-1, 1, 2)
+        c_pts = cv2.perspectiveTransform(w_pts, H_inv).reshape(2, 2)
+        p0 = (int(round(c_pts[0, 0])), int(round(c_pts[0, 1])))
+        p1 = (int(round(c_pts[1, 0])), int(round(c_pts[1, 1])))
+        cv2.arrowedLine(ar, p0, p1, (0, 0, 0), 12, tipLength=0.18, line_type=cv2.LINE_AA)
+        cv2.arrowedLine(ar, p0, p1, (0, 255, 90), 6, tipLength=0.18, line_type=cv2.LINE_AA)
+        cv2.circle(ar, p0, 12, (0, 255, 90), 3, lineType=cv2.LINE_AA)
+
+    return ar
 
 
 def visualize_predictions(
@@ -146,7 +187,7 @@ def run_board_pipeline(
             else:
                 raise RuntimeError("Automatic board corner detection failed; pass corners or enable interactive_fallback.")
 
-    warped, _, _ = warp_board(
+    warped, H, H_inv = warp_board(
         image_bgr,
         used_corners,
         geom=geom,
@@ -171,6 +212,10 @@ def run_board_pipeline(
     blk_rows = [d.row for d in detections if d.color_hint == "black"]
     if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
         warped = cv2.rotate(warped, cv2.ROTATE_180)
+        # Update H_inv so AR points map from the 180-rotated warped frame back to raw camera coordinates!
+        w_img, h_img = float(geom.image_width), float(geom.image_height)
+        R180 = np.array([[-1.0, 0.0, w_img - 1.0], [0.0, -1.0, h_img - 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        H_inv = H_inv @ R180
         detections = _run_detector(warped)
 
     if detections:
@@ -200,11 +245,13 @@ def run_board_pipeline(
         advice = suggest_best_move(board, side=suggest_move_side, engine_path=engine_path)
 
     annotated = visualize_predictions(warped, detections, board, geom=geom, move_advice=advice)
+    ar_overlay = draw_ar_overlay(image_bgr, H_inv, geom, board, move_advice=advice)
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     return PipelineResult(
         warped_bgr=warped,
         annotated_bgr=annotated,
+        ar_bgr=ar_overlay,
         corners=used_corners,
         corner_method=corner_method,
         detections=detections,
