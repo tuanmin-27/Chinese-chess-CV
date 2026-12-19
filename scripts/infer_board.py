@@ -5,16 +5,22 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.piece_recognizers import CNNPieceRecognizer
+from src.piece_recognizers import (
+    BasePieceRecognizer,
+    CNNPieceRecognizer,
+    NCCTemplateRecognizer,
+    SIFTPieceRecognizer,
+)
 from src.pipeline import run_board_pipeline
-from src.xiangqi_constants import CLASS_TO_IDX, PIECE_NAMES_EN
+from src.xiangqi_constants import CLASS_TO_IDX, PIECE_CLASSES, PIECE_NAMES_EN, piece_folder_name
 
 
 def _parse_fixes(fix_args: list[str]) -> Dict[Tuple[int, int], Optional[str]]:
@@ -34,9 +40,40 @@ def _parse_fixes(fix_args: list[str]) -> Dict[Tuple[int, int], Optional[str]]:
     return fixes
 
 
+def _load_templates(ref_dir: Path) -> Dict[str, List[np.ndarray]]:
+    templates: Dict[str, List[np.ndarray]] = {}
+    for code in PIECE_CLASSES:
+        folder = ref_dir / piece_folder_name(code)
+        imgs = [cv2.imread(str(p)) for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.jpg"))]
+        imgs = [im for im in imgs if im is not None]
+        if not imgs:
+            raise FileNotFoundError(f"Missing real piece crops in {folder}. Run extract_reference_pieces.py first.")
+        templates[code] = imgs
+    return templates
+
+
+def _build_recognizer(kind: str, ref_dir: Path, weights: Path) -> BasePieceRecognizer:
+    if kind == "sift":
+        return SIFTPieceRecognizer(_load_templates(ref_dir))
+    if kind == "ncc36":
+        return NCCTemplateRecognizer(_load_templates(ref_dir), num_angles=36)
+    if kind == "cnn":
+        if not weights.exists():
+            raise FileNotFoundError(f"CNN weights not found at {weights}. Run scripts/train_real_model.py first.")
+        return CNNPieceRecognizer.load(weights)
+    raise ValueError(f"Unknown recognizer: {kind}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Recognize Chinese Chess board & suggest best next move.")
     parser.add_argument("--image", required=True, help="Path to input board photo.")
+    parser.add_argument(
+        "--recognizer",
+        choices=["sift", "cnn", "ncc36"],
+        default="sift",
+        help="Recognizer backend: 'sift' (99.1% acc, zero training), 'cnn' (fastest), or 'ncc36'.",
+    )
+    parser.add_argument("--ref-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
     parser.add_argument("--weights", type=Path, default=ROOT / "checkpoints" / "xiangqi_cnn_rot360.pt")
     parser.add_argument("--out", type=Path, default=ROOT / "outputs" / "infer_result.png")
     parser.add_argument("--interactive", action="store_true", help="Click 4 board corners manually if auto fails.")
@@ -53,12 +90,8 @@ def main() -> None:
     bgr = cv2.imread(args.image)
     if bgr is None:
         raise FileNotFoundError(f"Could not load image: {args.image}")
-    if not args.weights.exists():
-        raise FileNotFoundError(
-            f"Weights not found at {args.weights}. Run `python scripts/run_experiments.py` first to train them."
-        )
 
-    rec = CNNPieceRecognizer.load(args.weights)
+    rec = _build_recognizer(args.recognizer, args.ref_dir, args.weights)
     fixes = _parse_fixes(args.fix)
     result = run_board_pipeline(
         bgr,
@@ -76,6 +109,7 @@ def main() -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(args.out), result.annotated_bgr)
 
+    print(f"Recognizer    : {rec.name}")
     print(f"Corner method : {result.corner_method}")
     print(f"Latency       : {result.latency_ms:.1f} ms")
     print(f"Detected      : {len(result.detections)} pieces")

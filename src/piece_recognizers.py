@@ -198,10 +198,36 @@ class SmallXiangqiCNN(nn.Module):
 
 
 def _bgr_to_tensor(crop_bgr: np.ndarray, size: int = 48) -> torch.Tensor:
-    rgb = cv2.cvtColor(cv2.resize(crop_bgr, (size, size), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2RGB)
-    arr = rgb.astype(np.float32) / 255.0
-    arr = (arr - 0.5) / 0.5
-    return torch.from_numpy(np.transpose(arr, (2, 0, 1)))
+    """Build a lighting-invariant 3-channel tensor for piece classification:
+      Ch 0: CLAHE-normalized grayscale (invariant to bright vs. dim room lighting)
+      Ch 1: Red-vs-Green ink contrast (R - G) normalized cleanly (separates Red vs. Dark-Green)
+      Ch 2: Sobel gradient magnitude (Chap 03 — pure character stroke geometry)
+    """
+    resized = cv2.resize(crop_bgr, (size, size), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
+    clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4)).apply(gray)
+
+    # Mask outside the inner circular disc so table/shadow background never leaks into CNN
+    yy, xx = np.ogrid[:size, :size]
+    c = (size - 1) / 2.0
+    mask = ((xx - c) ** 2 + (yy - c) ** 2) <= (c * 0.88) ** 2
+
+    ch0 = (clahe.astype(np.float32) - float(np.mean(clahe[mask]))) / (float(np.std(clahe[mask])) + 1e-5)
+    ch0 = np.clip(ch0 / 2.5, -1.0, 1.0)
+    ch0[~mask] = 0.0
+
+    rg = resized[:, :, 2].astype(np.float32) - resized[:, :, 1].astype(np.float32)
+    ch1 = np.clip((rg - float(np.median(rg[mask]))) / 55.0, -1.0, 1.0)
+    ch1[~mask] = 0.0
+
+    gx = cv2.Sobel(clahe, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(clahe, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.sqrt(gx * gx + gy * gy)
+    ch2 = np.clip((mag / (float(np.percentile(mag[mask], 95)) + 1e-5)) * 2.0 - 1.0, -1.0, 1.0)
+    ch2[~mask] = -1.0
+
+    stacked = np.stack([ch0, ch1, ch2], axis=0).astype(np.float32)
+    return torch.from_numpy(stacked)
 
 
 class CNNPieceRecognizer(BasePieceRecognizer):

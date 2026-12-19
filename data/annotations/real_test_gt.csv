@@ -1,0 +1,15 @@
+filename,split,fen
+easy_01.jpg,Easy,2bak4/4a4/c3c2n1/p4r2p/2R1C1p2/9/P3N1P1P/6N1B/4A4/2BAK4
+easy_02.jpg,Easy,1R3k3/5r1c1/b2ab1n2/p1p1p1p1p/9/2P3P2/P3PN3/4BC3/9/3AKAB2
+easy_03.jpg,Easy,2bak4/4a4/n3c4/p3p1c1p/2R6/2P6/P3P3P/2N3C2/1r1CK1nR1/2BA1AB2
+easy_04.jpg,Easy,1rbaka2r/9/2n1b1nc1/p1p1p1p1p/9/2P2NP2/P2cP3P/1CN1C4/9/R1BAKAB1R
+easy_05.jpg,Easy,2b2a1C1/4k4/3R5/8p/1nr6/1N2p4/P3P3P/4B4/9/3AKAB2
+easy_06.jpg,Easy,2bakar2/r4n3/1cn1b2c1/p1p1p3p/6p2/2P6/P3P1P1P/3CC1N1B/9/RNBAKA1R1
+medium_01.jpg,Medium,2bakn3/4a4/4b4/p5r1p/2p2P3/6C2/P1r1P3P/2N2R3/4A4/2B1KAB2
+medium_02.jpg,Medium,2baka3/9/4b2R1/r8/p2P5/3n2B2/P3P3r/N8/9/1RBAKA3
+medium_03.jpg,Medium,2Raka3/9/4c1n2/6r1p/4p4/9/P5N1n/4B3N/4A4/1c1AK1B2
+medium_04.jpg,Medium,2b1kr3/1r2a4/3a3R1/p7p/3n5/6B2/P1PnP3P/6N2/R2NA4/4KAB2
+medium_05.jpg,Medium,3aka3/4n4/4N4/p7p/c1p3p2/1R7/3nP3P/4r4/R3A4/2CAK4
+hard_01.jpg,Hard,r2akabr1/9/1cn1b4/p1p1p3p/5np2/2P6/P3P1PcP/2NCC1N2/4A4/1RBAK2BR
+hard_02.jpg,Hard,1rbakabr1/9/2n3C2/p1p1p3p/4c1p1P/2P6/P3N1P2/N3C4/9/R1BAKAB1R
+hard_03.jpg,Hard,1R1akab2/3r5/4b4/C3P1p1p/2p6/6P2/P1c4rP/1N2B4/4A4/3AK1B1R

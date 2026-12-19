@@ -127,19 +127,25 @@ def augment_piece_samples(
 
             # Random rotation: full 0-360 for rotation-invariant CNN vs. +-10 deg for upright ablation
             angle = float(rng.uniform(0.0, 360.0)) if rotate_360 else float(rng.uniform(-10.0, 10.0))
-            scale = float(rng.uniform(0.90, 1.08))
-            tx = float(rng.uniform(-3.0, 3.0))
-            ty = float(rng.uniform(-3.0, 3.0))
+            scale = float(rng.uniform(0.84, 1.15))
+            tx = float(rng.uniform(-3.5, 3.5))
+            ty = float(rng.uniform(-3.5, 3.5))
 
             M = cv2.getRotationMatrix2D((out_size / 2.0, out_size / 2.0), angle, scale)
             M[0, 2] += tx
             M[1, 2] += ty
             aug = cv2.warpAffine(src, M, (out_size, out_size), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
 
-            # Photometric jitter (brightness, contrast, slight blur, optional glare spot)
-            alpha = float(rng.uniform(0.78, 1.22))
-            beta = float(rng.uniform(-22.0, 22.0))
-            aug = np.clip(aug.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
+            # Directional shadow/illumination gradient + brightness/contrast jitter (matches real indoor photos!)
+            alpha = float(rng.uniform(0.68, 1.25))
+            beta = float(rng.uniform(-28.0, 24.0))
+            aug_f = aug.astype(np.float32) * alpha + beta
+            if rng.random() < 0.50:
+                ang_rad = float(rng.uniform(0.0, 2.0 * np.pi))
+                ramp = ((xx - c) * np.cos(ang_rad) + (yy - c) * np.sin(ang_rad)) / (out_size * 0.5)
+                strength = float(rng.uniform(0.10, 0.28))
+                aug_f *= (1.0 + strength * ramp)[:, :, None]
+            aug = np.clip(aug_f, 0, 255).astype(np.uint8)
 
             if rng.random() < 0.35:
                 k = int(rng.choice([3, 5]))

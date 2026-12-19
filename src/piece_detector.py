@@ -174,8 +174,8 @@ def detect_pieces_lab_watershed(
     B_bg = float(np.median(roi_B))
 
     b_drop = max(8.0, (B_bg - 128.0) * 0.40)
-    # Use a generous luminance floor (L_bg - 35) so white pieces sitting in a cast shadow still pass!
-    mask = ((B.astype(np.float32) <= B_bg - b_drop) & (L.astype(np.float32) >= max(25.0, L_bg - 35.0))).astype(np.uint8) * 255
+    # Require L >= max(42, L_bg - 30) so shadowed white discs pass while dark table corners are rejected
+    mask = ((B.astype(np.float32) <= B_bg - b_drop) & (L.astype(np.float32) >= max(42.0, L_bg - 30.0))).astype(np.uint8) * 255
 
     # Restrict to board region (including outer edge pieces)
     pad = int(geom.cell_size * 0.80)
@@ -208,7 +208,8 @@ def detect_pieces_lab_watershed(
         if snapped is None:
             continue
         row, col, snap_dist = snapped
-        r_est = float(np.clip(dist_map[int(cy), int(cx)] * 1.05, geom.cell_size * 0.34, geom.cell_size * 0.44))
+        # Every physical Xiangqi disc has the same diameter; use a consistent canonical crop radius
+        r_est = float(geom.cell_size * 0.42)
         crop = crop_piece_disc(warped_bgr, cx, cy, r_est, out_size=64)
         color_hint, red_score = classify_piece_color_hsv(crop)
         score = float(dist_smooth[int(cy), int(cx)] / geom.cell_size) - 0.25 * (snap_dist / geom.cell_size)
