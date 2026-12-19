@@ -63,6 +63,11 @@ def piece_color(code: str) -> str:
     return "red" if code.isupper() else "black"
 
 
+def piece_folder_name(code: str) -> str:
+    """Windows-safe (case-insensitive filesystem) directory name for a piece class, e.g. 'red_K' / 'black_k'."""
+    return f"{piece_color(code)}_{code}"
+
+
 def is_legal_position(code: str, row: int, col: int, strict_pawn: bool = True) -> bool:
     """Check whether placing `code` at `(row, col)` satisfies Xiangqi positional rules."""
     if not (0 <= row < BOARD_ROWS and 0 <= col < BOARD_COLS):

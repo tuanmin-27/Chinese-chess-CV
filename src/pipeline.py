@@ -1,9 +1,10 @@
-"""End-to-end Xiangqi Board Recognition, Counting & Visualization Pipeline."""
+"""End-to-end Xiangqi Board Recognition, Counting, Move Advice & Visualization Pipeline."""
 
 from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -15,10 +16,12 @@ from .board_rectifier import (
     select_corners_interactive,
     warp_board,
 )
+from .move_advisor import MoveAdvice, suggest_best_move
 from .piece_detector import (
     DetectedPiece,
     detect_pieces_grid_occupancy,
     detect_pieces_hough,
+    detect_pieces_lab_watershed,
 )
 from .piece_recognizers import BasePieceRecognizer
 from .rule_postprocessor import decode_greedy, decode_with_xiangqi_rules
@@ -34,7 +37,7 @@ from .xiangqi_constants import (
 
 @dataclass
 class PipelineResult:
-    """Outputs of running the full board-to-FEN pipeline on a single photo."""
+    """Outputs of running the full board-to-FEN (+ optional best-move) pipeline on a photo."""
 
     warped_bgr: np.ndarray
     annotated_bgr: np.ndarray
@@ -46,6 +49,7 @@ class PipelineResult:
     fen: str
     piece_counts: Dict[str, int]
     latency_ms: float
+    move_advice: Optional[MoveAdvice] = None
 
 
 def visualize_predictions(
@@ -53,52 +57,61 @@ def visualize_predictions(
     detections: List[DetectedPiece],
     board: List[List[Optional[str]]],
     geom: Optional[BoardGeometry] = None,
-    move_arrow: Optional[Tuple[Tuple[int, int], Tuple[int, int]]] = None,
+    move_advice: Optional[MoveAdvice] = None,
 ) -> np.ndarray:
-    """Draw detected discs, predicted piece codes, counts banner, and optional best-move arrow."""
+    """Draw detected discs, predicted piece badges, counts banner, and optional best-move arrow."""
     geom = geom or BoardGeometry()
     vis = warped_bgr.copy()
 
-    # Lightly mark 9x10 grid intersections
+    # Mark 9x10 grid intersections lightly
     for r in range(BOARD_ROWS):
         for c in range(BOARD_COLS):
             gx, gy = geom.intersection_xy(r, c)
             cv2.circle(vis, (int(gx), int(gy)), 2, (0, 210, 0), -1)
 
-    for det in detections:
-        code = board[det.row][det.col]
-        if code is None:
-            continue
-        is_red = piece_color(code) == "red"
-        ring_color = (40, 40, 235) if is_red else (220, 140, 20)
-        cx, cy, r = int(round(det.cx)), int(round(det.cy)), int(round(det.radius))
-        cv2.circle(vis, (cx, cy), r, ring_color, 2)
-        # Draw compact badge on upper-right rim so the Chinese glyph remains clearly legible
-        bx, by = cx + int(r * 0.62), cy - int(r * 0.62)
-        cv2.circle(vis, (bx, by), 12, ring_color, -1)
-        cv2.putText(
-            vis,
-            code,
-            (bx - 7, by + 5),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 255, 255),
-            2,
-            cv2.LINE_AA,
-        )
+    det_by_rc = {(d.row, d.col): d for d in detections}
+    for r in range(BOARD_ROWS):
+        for c in range(BOARD_COLS):
+            code = board[r][c]
+            if code is None:
+                continue
+            is_red = piece_color(code) == "red"
+            ring_color = (40, 40, 235) if is_red else (220, 140, 20)
+            if (r, c) in det_by_rc:
+                det = det_by_rc[(r, c)]
+                cx, cy, rad = int(round(det.cx)), int(round(det.cy)), int(round(det.radius))
+            else:
+                gx, gy = geom.intersection_xy(r, c)
+                cx, cy, rad = int(round(gx)), int(round(gy)), int(round(geom.cell_size * 0.38))
 
-    if move_arrow is not None:
-        (r0, c0), (r1, c1) = move_arrow
-        p0 = tuple(int(v) for v in geom.intersection_xy(r0, c0))
-        p1 = tuple(int(v) for v in geom.intersection_xy(r1, c1))
-        cv2.arrowedLine(vis, p0, p1, (0, 220, 0), 4, tipLength=0.18)
+            cv2.circle(vis, (cx, cy), rad, ring_color, 2)
+            bx, by = cx + int(rad * 0.62), cy - int(rad * 0.62)
+            cv2.circle(vis, (bx, by), 12, ring_color, -1)
+            cv2.putText(
+                vis,
+                code,
+                (bx - 7, by + 5),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.55,
+                (255, 255, 255),
+                2,
+                cv2.LINE_AA,
+            )
+
+    if move_advice is not None:
+        p0 = tuple(int(v) for v in geom.intersection_xy(*move_advice.from_rc))
+        p1 = tuple(int(v) for v in geom.intersection_xy(*move_advice.to_rc))
+        cv2.arrowedLine(vis, p0, p1, (0, 0, 0), 8, tipLength=0.16)
+        cv2.arrowedLine(vis, p0, p1, (0, 245, 80), 4, tipLength=0.16)
 
     counts = count_pieces(board)
     red_total = sum(v for k, v in counts.items() if k.isupper())
     black_total = sum(v for k, v in counts.items() if k.islower())
-    banner = f"Total: {red_total + black_total} (Red: {red_total}, Black: {black_total})"
-    cv2.rectangle(vis, (0, 0), (vis.shape[1], 32), (25, 25, 25), -1)
-    cv2.putText(vis, banner, (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 2, cv2.LINE_AA)
+    banner = f"Pieces: {red_total + black_total} (Red: {red_total}, Black: {black_total})"
+    if move_advice is not None:
+        banner += f"  |  Best: {move_advice.piece_code} {move_advice.uci} ({move_advice.score_cp:+d}cp)"
+    cv2.rectangle(vis, (0, 0), (vis.shape[1], 34), (20, 20, 20), -1)
+    cv2.putText(vis, banner, (10, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (240, 240, 240), 2, cv2.LINE_AA)
     return vis
 
 
@@ -107,14 +120,19 @@ def run_board_pipeline(
     recognizer: BasePieceRecognizer,
     geom: Optional[BoardGeometry] = None,
     corners: Optional[np.ndarray] = None,
-    board_padding_ratio: float = 0.0,
+    board_padding_ratio: float = 0.54,
+    board_padding_y: Optional[float] = 0.40,
+    auto_portrait: bool = True,
     interactive_fallback: bool = False,
-    detector_mode: str = "hough",
+    detector_mode: str = "lab_watershed",
     use_xiangqi_rules: bool = True,
+    manual_fixes: Optional[Dict[Tuple[int, int], Optional[str]]] = None,
+    suggest_move_side: Optional[str] = None,
+    engine_path: Optional[Path] = None,
 ) -> PipelineResult:
-    """Run full Photo -> Rectify -> Detect -> Recognize -> Decode -> FEN pipeline."""
+    """Run full Photo -> Rectify -> Detect -> Recognize -> Decode -> FEN (+ Optional Move Advice)."""
     t0 = time.perf_counter()
-    geom = geom or BoardGeometry()
+    geom = geom or BoardGeometry(cell_size=80, margin=70)
 
     if corners is not None:
         used_corners = corners
@@ -128,14 +146,32 @@ def run_board_pipeline(
             else:
                 raise RuntimeError("Automatic board corner detection failed; pass corners or enable interactive_fallback.")
 
-    warped, _, _ = warp_board(image_bgr, used_corners, geom=geom, board_padding_ratio=board_padding_ratio)
+    warped, _, _ = warp_board(
+        image_bgr,
+        used_corners,
+        geom=geom,
+        board_padding_ratio=board_padding_ratio,
+        board_padding_y=board_padding_y,
+        auto_portrait=auto_portrait,
+    )
 
-    if detector_mode == "hough":
-        detections = detect_pieces_hough(warped, geom=geom)
-    elif detector_mode == "grid":
-        detections = detect_pieces_grid_occupancy(warped, geom=geom)
-    else:
-        raise ValueError(f"Unknown detector_mode '{detector_mode}'. Use 'hough' or 'grid'.")
+    def _run_detector(img: np.ndarray) -> List[DetectedPiece]:
+        if detector_mode == "lab_watershed":
+            return detect_pieces_lab_watershed(img, geom=geom)
+        if detector_mode == "hough":
+            return detect_pieces_hough(img, geom=geom)
+        if detector_mode == "grid":
+            return detect_pieces_grid_occupancy(img, geom=geom)
+        raise ValueError(f"Unknown detector_mode '{detector_mode}'.")
+
+    detections = _run_detector(warped)
+
+    # Auto-orient 180 deg if Red pieces are at the top (rows 0..4) so FEN always puts Red on rows 5..9
+    red_rows = [d.row for d in detections if d.color_hint == "red"]
+    blk_rows = [d.row for d in detections if d.color_hint == "black"]
+    if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
+        warped = cv2.rotate(warped, cv2.ROTATE_180)
+        detections = _run_detector(warped)
 
     if detections:
         probs = np.vstack(
@@ -149,9 +185,21 @@ def run_board_pipeline(
     else:
         board, _ = decode_greedy(detections, probs)
 
-    fen = board_to_fen(board)
+    # Apply any optional quick user corrections (e.g., --fix 7,1=C or --fix 2,3=.)
+    if manual_fixes:
+        for (r, c), code in manual_fixes.items():
+            if 0 <= r < BOARD_ROWS and 0 <= c < BOARD_COLS:
+                board[r][c] = code
+
+    side_char = "b" if (suggest_move_side and suggest_move_side.lower() == "black") else "w"
+    fen = board_to_fen(board, side_to_move=side_char)
     counts = count_pieces(board)
-    annotated = visualize_predictions(warped, detections, board, geom=geom)
+
+    advice = None
+    if suggest_move_side:
+        advice = suggest_best_move(board, side=suggest_move_side, engine_path=engine_path)
+
+    annotated = visualize_predictions(warped, detections, board, geom=geom, move_advice=advice)
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     return PipelineResult(
@@ -165,4 +213,5 @@ def run_board_pipeline(
         fen=fen,
         piece_counts=counts,
         latency_ms=latency_ms,
+        move_advice=advice,
     )

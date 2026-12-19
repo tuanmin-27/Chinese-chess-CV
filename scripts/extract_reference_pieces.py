@@ -1,12 +1,9 @@
 """Zero-manual-labeling helper: extract all 14 real piece templates from starting-position board photos!
 
-How to use with your physical home Cờ Tướng board:
-  1) Set up your board in the standard starting position (all 32 pieces on their home intersections).
-  2) Take 3-5 photos under slightly different lighting/angles (pieces upright or rotated).
-  3) Run:
-       python scripts/extract_reference_pieces.py --images photo1.jpg photo2.jpg
-  4) Click the 4 outer grid corners (Top-Left -> Top-Right -> Bottom-Right -> Bottom-Left).
-  5) All 32 pieces are automatically cropped and saved into data/raw/reference_pieces/<CODE>/!
+Supports both automatic corner detection (--auto) and interactive 4-corner clicking.
+When --auto is enabled, it rectifies each starting-position photo via CIELAB board hull,
+snaps every piece to its exact white-disc centroid via Lab+Watershed, and saves crisp
+centered 64x64 labeled templates into data/raw/reference_pieces/<CODE>/.
 """
 
 from __future__ import annotations
@@ -20,19 +17,30 @@ import cv2
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.board_rectifier import BoardGeometry, select_corners_interactive, warp_board
-from src.piece_detector import crop_piece_disc
-from src.xiangqi_constants import BOARD_COLS, BOARD_ROWS, INITIAL_FEN, fen_to_board
+from src.board_rectifier import (
+    BoardGeometry,
+    detect_board_corners_auto,
+    select_corners_interactive,
+    warp_board,
+)
+from src.piece_detector import crop_piece_disc, detect_pieces_lab_watershed
+from src.xiangqi_constants import BOARD_COLS, BOARD_ROWS, INITIAL_FEN, fen_to_board, piece_color, piece_folder_name
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Auto-extract labeled piece templates from starting-position board photos.")
-    parser.add_argument("--images", nargs="+", required=True, help="Paths to starting-position photos of your real board.")
+    parser = argparse.ArgumentParser(
+        description="Auto-extract labeled piece templates from starting-position board photos."
+    )
+    parser.add_argument("--images", nargs="+", required=True, help="Starting-position photos of your real board.")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
-    parser.add_argument("--flipped", action="store_true", help="Set if Red is at the TOP of your photos instead of the bottom.")
+    parser.add_argument("--auto", action="store_true", help="Use automatic CIELAB board corner detection.")
+    parser.add_argument("--pad-x", type=float, default=0.54, help="Outer horizontal border padding ratio (auto mode).")
+    parser.add_argument("--pad-y", type=float, default=0.40, help="Outer vertical border padding ratio (auto mode).")
+    parser.add_argument("--detected-only", action="store_true", help="Save only cleanly centered detected piece discs.")
+    parser.add_argument("--flipped", action="store_true", help="Set if Red is at the TOP instead of the bottom.")
     args = parser.parse_args()
 
-    geom = BoardGeometry(cell_size=80, margin=60)
+    geom = BoardGeometry(cell_size=80, margin=70)
     init_board = fen_to_board(INITIAL_FEN)
     if args.flipped:
         init_board = [row[::-1] for row in init_board[::-1]]
@@ -44,25 +52,61 @@ def main() -> None:
             print(f"[WARN] Could not read {img_path}, skipping.")
             continue
 
-        print(f"[INFO] Click the 4 outer GRID corners (TL, TR, BR, BL) for: {img_path}")
-        corners = select_corners_interactive(bgr)
-        warped, _, _ = warp_board(bgr, corners, geom=geom)
+        if args.auto:
+            corners, method = detect_board_corners_auto(bgr)
+            if corners is None:
+                print(f"[WARN] Auto corner detection failed for {img_path}; falling back to interactive click.")
+                corners = select_corners_interactive(bgr)
+                warped, _, _ = warp_board(bgr, corners, geom=geom)
+            else:
+                print(f"[INFO] {Path(img_path).name}: auto corners via {method}")
+                warped, _, _ = warp_board(
+                    bgr,
+                    corners,
+                    geom=geom,
+                    board_padding_ratio=args.pad_x,
+                    board_padding_y=args.pad_y,
+                    auto_portrait=True,
+                )
+        else:
+            print(f"[INFO] Click the 4 outer GRID corners (TL, TR, BR, BL) for: {img_path}")
+            corners = select_corners_interactive(bgr)
+            warped, _, _ = warp_board(bgr, corners, geom=geom)
 
-        piece_r = geom.cell_size * 0.41
+        # Refine crop centers using Lab+Watershed disc detector so every piece is dead-centered!
+        detected = {(d.row, d.col): d for d in detect_pieces_lab_watershed(warped, geom=geom)}
+        # Auto-check if Red ended up on top (rows 0..4) instead of bottom
+        red_rows = [d.row for d in detected.values() if d.color_hint == "red"]
+        blk_rows = [d.row for d in detected.values() if d.color_hint == "black"]
+        if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
+            warped = cv2.rotate(warped, cv2.ROTATE_180)
+            detected = {(d.row, d.col): d for d in detect_pieces_lab_watershed(warped, geom=geom)}
+            print(f"[INFO] {Path(img_path).name}: auto-rotated 180 deg so Red is at the bottom.")
+
+        piece_r = geom.cell_size * 0.40
         for r in range(BOARD_ROWS):
             for c in range(BOARD_COLS):
                 code = init_board[r][c]
                 if code is None:
                     continue
-                gx, gy = geom.intersection_xy(r, c)
-                crop = crop_piece_disc(warped, gx, gy, piece_r, out_size=64)
-                cls_dir = args.out_dir / code
+                if (r, c) in detected:
+                    det = detected[(r, c)]
+                    # Sanity check: skip crop if its detected color disagrees with expected piece color
+                    if det.color_hint != piece_color(code):
+                        continue
+                    crop = det.crop_bgr
+                else:
+                    # Only fall back to grid crop when allowed and high confidence (>=28 pieces aligned)
+                    if args.detected_only or len(detected) < 28:
+                        continue
+                    gx, gy = geom.intersection_xy(r, c)
+                    crop = crop_piece_disc(warped, gx, gy, piece_r, out_size=64)
+                cls_dir = args.out_dir / piece_folder_name(code)
                 cls_dir.mkdir(parents=True, exist_ok=True)
-                out_file = cls_dir / f"img{img_idx}_r{r}_c{c}.png"
-                cv2.imwrite(str(out_file), crop)
+                cv2.imwrite(str(cls_dir / f"img{img_idx}_r{r}_c{c}.png"), crop)
                 saved_count += 1
 
-    print(f"[DONE] Saved {saved_count} labeled piece crops into {args.out_dir}")
+    print(f"[DONE] Saved {saved_count} centered real piece crops across 14 classes into {args.out_dir}")
 
 
 if __name__ == "__main__":

@@ -4,12 +4,19 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Datasets & large artifacts (keep structure, ignore heavy generated files)
+# Datasets & large artifacts (keep structure & tiny 64x64 piece crops, ignore raw room photos & heavy weights)
+data/raw/reference_pieces/*.jpg
+data/raw/reference_pieces/*.jpeg
+data/raw/reference_pieces/*.png
+data/raw/test_boards/*.jpg
+data/raw/test_boards/*.jpeg
+data/raw/test_boards/*.png
 data/synthetic/*
 !data/synthetic/.gitkeep
 outputs/*
 !outputs/.gitkeep
 checkpoints/
+engines/
 *.pt
 *.pth
 *.onnx

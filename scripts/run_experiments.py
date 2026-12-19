@@ -49,17 +49,18 @@ from src.xiangqi_constants import (
     PIECE_CLASSES,
     board_to_fen,
     fen_to_board,
+    piece_folder_name,
 )
 
 
 def load_reference_templates(ref_dir: Path) -> Dict[str, List[np.ndarray]]:
-    """Load real cropped piece templates from data/raw/reference_pieces/<CODE>/*.png if present,
+    """Load real cropped piece templates from data/raw/reference_pieces/<color>_<CODE>/*.png if present,
     otherwise fall back to synthetic reference templates."""
     templates: Dict[str, List[np.ndarray]] = {}
     found_real = False
     if ref_dir.exists():
         for code in PIECE_CLASSES:
-            folder = ref_dir / code
+            folder = ref_dir / piece_folder_name(code)
             if folder.exists():
                 imgs = []
                 for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.jpg")):

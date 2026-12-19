@@ -43,21 +43,24 @@ This trains the CNNs, evaluates all 6 methods across **Easy (Upright)**, **Mediu
 2. Take **3–5 photos** from near top-down under slightly different room lighting (normal, brighter, slight shadow).
 3. Save them into `data/raw/reference_pieces/` and run:
    ```powershell
-   python scripts/extract_reference_pieces.py --images data/raw/reference_pieces/start1.jpg data/raw/reference_pieces/start2.jpg
+   python scripts/extract_reference_pieces.py --auto --detected-only --images data/raw/reference_pieces/start1.jpg data/raw/reference_pieces/start2.jpg
+   python scripts/train_real_model.py --samples-per-class 160 --epochs 18
    ```
-4. Click the **4 outer grid corners** (`Top-Left → Top-Right → Bottom-Right → Bottom-Left`). The script automatically crops and labels all 32 pieces into all 14 classes!
+   This automatically detects the board via CIELAB + Convex Hull, crops all 14 real piece classes into Windows-safe folders (`red_K`..`black_p`), and trains the 360°-rotation-invariant CNN on your exact physical set.
 
-### Step B — Shoot 20–30 Real Test Board Photos
+### Step B — Shoot 15–25 Real Midgame Test Board Photos
 Put your real midgame/endgame photos into `data/raw/test_boards/` across 3 difficulty levels:
 - **Easy:** Top-down, upright pieces, even lighting
 - **Medium:** Pieces randomly rotated (0°–360°) & slightly off-intersection
 - **Hard:** Tilted camera angle (~25°–35°), shadows, or glossy glare
 
-### Step C — Run Inference on Any Photo
+### Step C — Run Midgame Inference & Best-Move Advisor
 ```powershell
-python scripts/infer_board.py --image data/raw/test_boards/game1.jpg --interactive
+python scripts/infer_board.py --image data/raw/test_boards/midgame1.jpg --side red
 ```
-Prints the **piece counts**, **Xiangqi FEN**, and saves an annotated board overlay to `outputs/infer_result.png`.
+- Prints **piece counts**, **Xiangqi FEN**, and the **recommended best move** (uses `engines/pikafish.exe` if present, or the built-in pure-Python Xiangqi Alpha-Beta engine automatically).
+- Saves an annotated board overlay with a **green best-move arrow** to `outputs/infer_result.png`.
+- If lamp glare causes 1 misread square, pass a quick override: `--fix 7,1=C 2,3=.`
 
 ---
 

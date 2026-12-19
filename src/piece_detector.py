@@ -1,4 +1,4 @@
-"""Piece localization & Red/Black color classification (Chap 06-07 Morphology, Chap 09 Hough Circles, Chap 10-11 HSV)."""
+"""Piece localization & Red/Black color classification (Chap 06-07 Morphology, Chap 09 Hough, Chap 10-11 Lab/Watershed)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ class DetectedPiece:
     cx: float
     cy: float
     radius: float
-    color_hint: str         # 'red' or 'black' from HSV segmentation
+    color_hint: str         # 'red' or 'black' (covers dark-green/black ink)
     red_score: float        # probability-like score in [0, 1] for red color
     crop_bgr: np.ndarray    # 64x64 circular-masked BGR patch
     detector_score: float = 1.0
@@ -41,7 +41,6 @@ def crop_piece_disc(
     x0, y0 = int(round(cx)) - r_pad, int(round(cy)) - r_pad
     x1, y1 = int(round(cx)) + r_pad, int(round(cy)) + r_pad
 
-    # Pad safely if the crop crosses the image border
     pad_l = max(0, -x0)
     pad_t = max(0, -y0)
     pad_r = max(0, x1 - w)
@@ -59,71 +58,59 @@ def crop_piece_disc(
 
     patch = cv2.resize(patch, (out_size, out_size), interpolation=cv2.INTER_AREA)
 
-    # Circular mask to suppress table/grid background outside the disc
     yy, xx = np.ogrid[:out_size, :out_size]
     center = (out_size - 1) / 2.0
     mask = ((xx - center) ** 2 + (yy - center) ** 2) <= (center * inner_mask_ratio) ** 2
-    bg_color = np.median(patch[mask], axis=0).astype(np.uint8) if np.any(mask) else np.array([220, 220, 220], dtype=np.uint8)
+    bg_color = (
+        np.median(patch[mask], axis=0).astype(np.uint8)
+        if np.any(mask)
+        else np.array([220, 220, 220], dtype=np.uint8)
+    )
     masked = patch.copy()
     masked[~mask] = bg_color
     return masked
 
 
 def classify_piece_color_hsv(crop_bgr: np.ndarray) -> Tuple[str, float]:
-    """Classify a piece crop as Red or Black using HSV thresholding + morphological opening (Chap 06-07, 10-11)."""
+    """Illumination-invariant Red vs. Black/Dark-Green ink classifier (Chap 10-11).
+
+    Extracts the darkest 18% stroke pixels inside the inner 68% disc (where the engraved
+    Chinese character sits) and compares their Red-vs-Green excess (R - G) and CIELAB a*.
+    Works reliably across both bright and dim room lighting and on dark-green sets!
+    """
     size = crop_bgr.shape[0]
     yy, xx = np.ogrid[:size, :size]
     c = (size - 1) / 2.0
-    # Focus on the inner 70% disc where the painted Chinese character & inner ring live
-    inner_mask = (((xx - c) ** 2 + (yy - c) ** 2) <= (c * 0.72) ** 2).astype(np.uint8)
+    inner = ((xx - c) ** 2 + (yy - c) ** 2) <= (c * 0.68) ** 2
 
-    hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
-    # Red wraps around H=0 and H=180 in OpenCV HSV
-    red_lo = cv2.inRange(hsv, np.array([0, 65, 45]), np.array([14, 255, 255]))
-    red_hi = cv2.inRange(hsv, np.array([162, 65, 45]), np.array([180, 255, 255]))
-    red_mask = cv2.bitwise_or(red_lo, red_hi)
-    red_mask = cv2.bitwise_and(red_mask, red_mask, mask=inner_mask)
+    gray = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2GRAY)
+    thr = float(np.percentile(gray[inner], 18))
+    ink = inner & (gray <= thr)
 
-    # Dark/black ink pixels (low value, moderate-to-low saturation)
-    dark_mask = cv2.inRange(hsv, np.array([0, 0, 0]), np.array([180, 140, 115]))
-    dark_mask = cv2.bitwise_and(dark_mask, dark_mask, mask=inner_mask)
+    if np.count_nonzero(ink) < 8:
+        return "black", 0.2
 
-    # Morphological opening removes isolated noisy speckles (Chap 06-07)
-    se = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    red_clean = cv2.morphologyEx(red_mask, cv2.MORPH_OPEN, se)
-    dark_clean = cv2.morphologyEx(dark_mask, cv2.MORPH_OPEN, se)
+    r_ch = crop_bgr[:, :, 2].astype(np.float32)
+    g_ch = crop_bgr[:, :, 1].astype(np.float32)
+    rg_med = float(np.median(r_ch[ink] - g_ch[ink]))
 
-    red_px = float(np.count_nonzero(red_clean))
-    dark_px = float(np.count_nonzero(dark_clean))
+    lab = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2LAB)
+    a_med = float(np.median(lab[:, :, 1][ink].astype(np.float32)))  # >128 = red, <128 = green
 
-    # Also check mean (R - B) channel excess inside the strokes for robustness against warm wood
-    b_ch, g_ch, r_ch = cv2.split(crop_bgr.astype(np.float32))
-    ink_region = (red_mask > 0) | (dark_mask > 0)
-    if np.count_nonzero(ink_region) >= 8:
-        rb_diff = float(np.mean(r_ch[ink_region] - b_ch[ink_region]))
-    else:
-        rb_diff = 0.0
-
-    # Combine pixel ratio and red-blue contrast into a smooth score in [0, 1]
-    denom = red_px + dark_px + 1.0
-    ratio_score = red_px / denom
-    # Boost decision clearly when red strokes dominate
-    if red_px >= 12 and (ratio_score > 0.25 or rb_diff > 35.0):
-        red_score = min(1.0, 0.55 + 0.45 * max(ratio_score, min(1.0, rb_diff / 90.0)))
-    else:
-        red_score = max(0.0, min(0.45, ratio_score * 0.9))
-
-    return ("red" if red_score >= 0.5 else "black"), float(red_score)
+    # Combine (R - G) and (a* - 128) into a smooth confidence in [0, 1]
+    # Red ink: rg_med in [+11..+80], a_med in [136..165]
+    # Black / dark-green ink: rg_med in [-12..+5], a_med in [118..131]
+    combined = 0.6 * (rg_med - 7.5) + 0.4 * ((a_med - 133.5) * 2.0)
+    red_score = float(1.0 / (1.0 + np.exp(-combined / 5.0)))
+    return ("red" if red_score >= 0.5 else "black"), red_score
 
 
 def _snap_to_intersection(
-    cx: float, cy: float, geom: BoardGeometry, max_dist_ratio: float = 0.45
+    cx: float, cy: float, geom: BoardGeometry, max_dist_ratio: float = 0.52
 ) -> Optional[Tuple[int, int, float]]:
     """Snap pixel coordinate (cx, cy) to nearest 9x10 grid intersection."""
-    col_f = (cx - geom.margin) / geom.cell_size
-    row_f = (cy - geom.margin) / geom.cell_size
-    col = int(round(col_f))
-    row = int(round(row_f))
+    col = int(round((cx - geom.margin) / geom.cell_size))
+    row = int(round((cy - geom.margin) / geom.cell_size))
     if not (0 <= row < BOARD_ROWS and 0 <= col < BOARD_COLS):
         return None
     gx, gy = geom.intersection_xy(row, col)
@@ -134,12 +121,7 @@ def _snap_to_intersection(
 
 
 def _verify_disc_patch(warped_bgr: np.ndarray, cx: float, cy: float, radius: float) -> Tuple[bool, float]:
-    """Reject empty grid intersections mistakenly picked up by HoughCircles.
-
-    A real Xiangqi piece has:
-      1) Significant stroke/texture energy inside the disc interior (character + circular ring), AND
-      2) Stronger radial/rim contrast than an empty board cross-hair.
-    """
+    """Reject empty grid intersections mistakenly picked up by HoughCircles."""
     crop = crop_piece_disc(warped_bgr, cx, cy, radius, out_size=64, inner_mask_ratio=0.95)
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
@@ -150,21 +132,16 @@ def _verify_disc_patch(warped_bgr: np.ndarray, cx: float, cy: float, radius: flo
     inner = dist2 <= (22.0 ** 2)
     rim = (dist2 >= (22.0 ** 2)) & (dist2 <= (30.0 ** 2))
 
-    # Edge density inside the inner character circle
     edges = cv2.Canny(gray, 55, 145)
     inner_edge_density = float(np.mean(edges[inner] > 0))
     rim_edge_density = float(np.mean(edges[rim] > 0))
 
-    # Ink pixel count (either red or dark strokes) inside inner disc
-    red_lo = cv2.inRange(hsv, np.array([0, 60, 40]), np.array([15, 255, 255]))
-    red_hi = cv2.inRange(hsv, np.array([162, 60, 40]), np.array([180, 255, 255]))
+    red_lo = cv2.inRange(hsv, np.array([0, 50, 35]), np.array([15, 255, 255]))
+    red_hi = cv2.inRange(hsv, np.array([162, 50, 35]), np.array([180, 255, 255]))
     dark = cv2.inRange(hsv, np.array([0, 0, 0]), np.array([180, 140, 105]))
     ink = (cv2.bitwise_or(cv2.bitwise_or(red_lo, red_hi), dark) > 0) & inner
     ink_ratio = float(np.mean(ink))
 
-    # Real piece discs have both strong circular rim contrast AND inner character strokes,
-    # whereas empty grid intersections have lower inner edge density and mostly straight lines.
-    # Also compare patch mean brightness against the board median (empty wood/line cross vs. piece disc).
     inner_std = float(np.std(gray[inner]))
     score = (
         0.40 * min(1.0, inner_edge_density / 0.16)
@@ -174,6 +151,84 @@ def _verify_disc_patch(warped_bgr: np.ndarray, cx: float, cy: float, radius: flo
     )
     is_piece = (rim_edge_density >= 0.10) and (inner_edge_density >= 0.085) and (score >= 0.56)
     return is_piece, float(score)
+
+
+def detect_pieces_lab_watershed(
+    warped_bgr: np.ndarray,
+    geom: Optional[BoardGeometry] = None,
+) -> List[DetectedPiece]:
+    """Chap 06-07 Morphology + Chap 10-11 CIELAB Segmentation + Distance-Transform Peak Separation.
+
+    Robustly detects light/white circular or elliptical piece discs on warm wooden/yellow boards,
+    separating touching back-row pieces cleanly even under perspective tilt and dim lighting.
+    """
+    geom = geom or BoardGeometry()
+    lab = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2LAB)
+    L, _, B = cv2.split(lab)
+    h, w = warped_bgr.shape[:2]
+
+    # Estimate bare-board luminance & yellow chroma from interior region
+    roi_L = L[int(h * 0.12) : int(h * 0.88), int(w * 0.12) : int(w * 0.88)]
+    roi_B = B[int(h * 0.12) : int(h * 0.88), int(w * 0.12) : int(w * 0.88)]
+    L_bg = float(np.median(roi_L))
+    B_bg = float(np.median(roi_B))
+
+    b_drop = max(8.0, (B_bg - 128.0) * 0.40)
+    # Use a generous luminance floor (L_bg - 35) so white pieces sitting in a cast shadow still pass!
+    mask = ((B.astype(np.float32) <= B_bg - b_drop) & (L.astype(np.float32) >= max(25.0, L_bg - 35.0))).astype(np.uint8) * 255
+
+    # Restrict to board region (including outer edge pieces)
+    pad = int(geom.cell_size * 0.80)
+    valid = np.zeros_like(mask)
+    valid[
+        max(0, geom.margin - pad) : min(h, geom.margin + geom.grid_height + pad),
+        max(0, geom.margin - pad) : min(w, geom.margin + geom.grid_width + pad),
+    ] = 255
+    mask = cv2.bitwise_and(mask, valid)
+
+    # Close fills character strokes inside discs; Open removes thin specular noise
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
+
+    # Distance transform puts a clean peak at the center of every disc (even touching back-row pieces!)
+    dist_map = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    dist_smooth = cv2.GaussianBlur(dist_map, (7, 7), 1.5)
+
+    k = int(round(geom.cell_size * 0.52)) | 1
+    local_max = dist_smooth == cv2.dilate(dist_smooth, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    peaks = local_max & (dist_smooth >= geom.cell_size * 0.20)
+
+    ys, xs = np.where(peaks)
+    order = np.argsort(dist_smooth[ys, xs])[::-1]
+
+    best_per_cell: Dict[Tuple[int, int], DetectedPiece] = {}
+    for idx in order:
+        cx, cy = float(xs[idx]), float(ys[idx])
+        snapped = _snap_to_intersection(cx, cy, geom, max_dist_ratio=0.55)
+        if snapped is None:
+            continue
+        row, col, snap_dist = snapped
+        r_est = float(np.clip(dist_map[int(cy), int(cx)] * 1.05, geom.cell_size * 0.34, geom.cell_size * 0.44))
+        crop = crop_piece_disc(warped_bgr, cx, cy, r_est, out_size=64)
+        color_hint, red_score = classify_piece_color_hsv(crop)
+        score = float(dist_smooth[int(cy), int(cx)] / geom.cell_size) - 0.25 * (snap_dist / geom.cell_size)
+
+        cand = DetectedPiece(
+            row=row,
+            col=col,
+            cx=cx,
+            cy=cy,
+            radius=r_est,
+            color_hint=color_hint,
+            red_score=red_score,
+            crop_bgr=crop,
+            detector_score=score,
+        )
+        key = (row, col)
+        if key not in best_per_cell or cand.detector_score > best_per_cell[key].detector_score:
+            best_per_cell[key] = cand
+
+    return sorted(best_per_cell.values(), key=lambda p: (p.row, p.col))
 
 
 def detect_pieces_hough(
@@ -213,7 +268,11 @@ def detect_pieces_hough(
         if snapped is None:
             continue
         row, col, dist = snapped
-        ok, score = _verify_disc_patch(warped_bgr, float(cx), float(cy), float(r)) if verify_patches else (True, 1.0)
+        ok, score = (
+            _verify_disc_patch(warped_bgr, float(cx), float(cy), float(r))
+            if verify_patches
+            else (True, 1.0)
+        )
         if not ok:
             continue
 

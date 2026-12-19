@@ -1,4 +1,4 @@
-"""Board detection and projective rectification (Chap 04 Homography + Chap 09 Hough Lines)."""
+"""Board detection and projective rectification (Chap 04 Homography, Chap 06-07 Hull, Chap 09 Hough, Chap 10-11 Lab)."""
 
 from __future__ import annotations
 
@@ -45,27 +45,121 @@ class BoardGeometry:
         y1 = float(self.margin + self.grid_height)
         return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
 
-    def outer_board_corners(self, board_padding_ratio: float = 0.0) -> np.ndarray:
-        """Canonical 4 corners when detected quad includes outer wooden border padding."""
-        pad = board_padding_ratio * self.cell_size
-        x0 = float(self.margin - pad)
-        y0 = float(self.margin - pad)
-        x1 = float(self.margin + self.grid_width + pad)
-        y1 = float(self.margin + self.grid_height + pad)
+    def outer_board_corners(
+        self, board_padding_x: float = 0.0, board_padding_y: Optional[float] = None
+    ) -> np.ndarray:
+        """Canonical 4 corners when detected quad includes outer wooden/plastic board border."""
+        py = board_padding_x if board_padding_y is None else board_padding_y
+        px_px = board_padding_x * self.cell_size
+        py_px = py * self.cell_size
+        x0 = float(self.margin - px_px)
+        y0 = float(self.margin - py_px)
+        x1 = float(self.margin + self.grid_width + px_px)
+        y1 = float(self.margin + self.grid_height + py_px)
         return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.float32)
 
 
 def order_quad_points(pts: np.ndarray) -> np.ndarray:
-    """Order 4 2D points consistently as [top-left, top-right, bottom-right, bottom-left]."""
+    """Order 4 distinct 2D points consistently as [TL, TR, BR, BL] without ever duplicating vertices."""
     pts = np.asarray(pts, dtype=np.float32).reshape(4, 2)
-    s = pts.sum(axis=1)
-    diff = np.diff(pts, axis=1).reshape(-1)
-    ordered = np.zeros((4, 2), dtype=np.float32)
-    ordered[0] = pts[np.argmin(s)]      # top-left
-    ordered[2] = pts[np.argmax(s)]      # bottom-right
-    ordered[1] = pts[np.argmin(diff)]   # top-right
-    ordered[3] = pts[np.argmax(diff)]   # bottom-left
-    return ordered
+    cx, cy = np.mean(pts, axis=0)
+    angles = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    ordered = pts[np.argsort(angles)]
+    tl_idx = int(np.argmin(ordered[:, 0] + ordered[:, 1]))
+    return np.roll(ordered, -tl_idx, axis=0)
+
+
+def _intersect_lines(p1: np.ndarray, p2: np.ndarray, p3: np.ndarray, p4: np.ndarray) -> Optional[np.ndarray]:
+    x1, y1 = float(p1[0]), float(p1[1])
+    x2, y2 = float(p2[0]), float(p2[1])
+    x3, y3 = float(p3[0]), float(p3[1])
+    x4, y4 = float(p4[0]), float(p4[1])
+    denom = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
+    if abs(denom) < 1e-6:
+        return None
+    px = ((x1 * y2 - y1 * x2) * (x3 - x4) - (x1 - x2) * (x3 * y4 - y3 * x4)) / denom
+    py = ((x1 * y2 - y1 * x2) * (y3 - y4) - (y1 - y2) * (x3 * y4 - y3 * x4)) / denom
+    return np.array([px, py], dtype=np.float32)
+
+
+def _fit_quad_from_hull(hull: np.ndarray, img_shape: Tuple[int, ...]) -> np.ndarray:
+    """Fit a clean 4-corner quadrilateral to a convex hull (resists corner pieces chamfering the hull)."""
+    h, w = img_shape[:2]
+    peri = cv2.arcLength(hull, True)
+    hull_area = cv2.contourArea(hull)
+
+    best_quad = None
+    best_ratio = -1.0
+    for eps in np.linspace(0.015, 0.09, 40):
+        approx = cv2.approxPolyDP(hull, eps * peri, True)
+        if len(approx) == 4:
+            q = order_quad_points(approx.reshape(4, 2))
+            ratio = cv2.contourArea(q) / max(hull_area, 1.0)
+            if 0.85 <= ratio <= 1.05 and ratio > best_ratio:
+                best_ratio = ratio
+                best_quad = q
+
+    if best_quad is not None:
+        return best_quad
+
+    # Fallback: intersect the 4 longest edges with distinct orientations
+    poly = cv2.approxPolyDP(hull, 0.008 * peri, True).reshape(-1, 2)
+    edges = []
+    for i in range(len(poly)):
+        p1 = poly[i].astype(np.float64)
+        p2 = poly[(i + 1) % len(poly)].astype(np.float64)
+        vec = p2 - p1
+        edges.append((float(np.linalg.norm(vec)), i, p1, p2, float(np.arctan2(vec[1], vec[0]))))
+    edges.sort(key=lambda e: e[0], reverse=True)
+
+    chosen = []
+    for e in edges:
+        if all(abs((e[4] - c[4] + np.pi) % (2 * np.pi) - np.pi) >= np.radians(35) for c in chosen):
+            chosen.append(e)
+            if len(chosen) == 4:
+                break
+
+    if len(chosen) == 4:
+        chosen.sort(key=lambda e: e[1])
+        pts = [
+            _intersect_lines(chosen[k][2], chosen[k][3], chosen[(k + 1) % 4][2], chosen[(k + 1) % 4][3])
+            for k in range(4)
+        ]
+        if all(
+            p is not None and -0.25 * w <= p[0] <= 1.25 * w and -0.25 * h <= p[1] <= 1.25 * h
+            for p in pts
+        ):
+            return order_quad_points(np.array(pts, dtype=np.float32))
+
+    return order_quad_points(cv2.boxPoints(cv2.minAreaRect(hull)))
+
+
+def _detect_quad_by_lab_board(image_bgr: np.ndarray) -> Optional[np.ndarray]:
+    """Chap 10-11 CIELAB color segmentation + Chap 06-07 morphology/convex hull for wooden/yellow boards."""
+    h, w = image_bgr.shape[:2]
+    img_area = float(h * w)
+    lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB)
+    L, A, B = cv2.split(lab)
+
+    # Warm tan/yellow boards stay above neutral chroma (128, 128) even under room shadows
+    mask = ((A >= 129) & (B >= 133) & (L >= 15)).astype(np.uint8) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (19, 19)))
+
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not contours:
+        return None
+    largest = max(contours, key=cv2.contourArea)
+    if cv2.contourArea(largest) < 0.15 * img_area:
+        return None
+
+    hull = cv2.convexHull(largest)
+    quad = _fit_quad_from_hull(hull, image_bgr.shape)
+    top_w = np.linalg.norm(quad[1] - quad[0])
+    left_h = np.linalg.norm(quad[3] - quad[0])
+    if min(top_w, left_h) <= 0 or not (0.50 <= (top_w / left_h) <= 2.0):
+        return None
+    return quad
 
 
 def _detect_quad_by_contours(image_bgr: np.ndarray) -> Optional[np.ndarray]:
@@ -90,28 +184,25 @@ def _detect_quad_by_contours(image_bgr: np.ndarray) -> Optional[np.ndarray]:
         approx = cv2.approxPolyDP(cnt, 0.02 * peri, True)
         if len(approx) == 4 and cv2.isContourConvex(approx):
             quad = order_quad_points(approx.reshape(4, 2))
-            # Basic aspect-ratio sanity check (board should not be a thin sliver)
             top_w = np.linalg.norm(quad[1] - quad[0])
             left_h = np.linalg.norm(quad[3] - quad[0])
-            if min(top_w, left_h) > 0 and 0.55 <= (top_w / left_h) <= 1.55:
+            if min(top_w, left_h) > 0 and 0.55 <= (top_w / left_h) <= 1.85:
                 return quad
     return None
 
 
-def _line_intersection(line1: Tuple[float, float], line2: Tuple[float, float]) -> Optional[Tuple[float, float]]:
-    """Intersect two lines in normal form (rho, theta): x*cos(t) + y*sin(t) = rho."""
+def _line_intersection_rho(line1: Tuple[float, float], line2: Tuple[float, float]) -> Optional[Tuple[float, float]]:
     rho1, t1 = line1
     rho2, t2 = line2
     A = np.array([[np.cos(t1), np.sin(t1)], [np.cos(t2), np.sin(t2)]], dtype=np.float64)
     if abs(np.linalg.det(A)) < 1e-5:
         return None
-    b = np.array([rho1, rho2], dtype=np.float64)
-    x, y = np.linalg.solve(A, b)
+    x, y = np.linalg.solve(A, np.array([rho1, rho2], dtype=np.float64))
     return float(x), float(y)
 
 
 def _detect_quad_by_hough(image_bgr: np.ndarray) -> Optional[np.ndarray]:
-    """Chap 09 Hough Line Transform fallback: find outermost horizontal & vertical board lines."""
+    """Chap 09 Hough Line Transform fallback: intersect outermost horizontal & vertical board lines."""
     h, w = image_bgr.shape[:2]
     gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
     blur = cv2.GaussianBlur(gray, (5, 5), 1.0)
@@ -121,19 +212,15 @@ def _detect_quad_by_hough(image_bgr: np.ndarray) -> Optional[np.ndarray]:
     if lines is None or len(lines) < 4:
         return None
 
-    horiz = []
-    vert = []
+    horiz, vert = [], []
     for entry in lines[:, 0]:
         rho, theta = float(entry[0]), float(entry[1])
-        # Normalize rho >= 0 representation or keep signed with angle in [0, pi)
         deg = np.degrees(theta)
         if 65.0 <= deg <= 115.0:
-            # Near-horizontal: evaluate y at image center x = w/2
             y_mid = (rho - (w * 0.5) * np.cos(theta)) / (np.sin(theta) + 1e-8)
             if 0 <= y_mid <= h:
                 horiz.append((y_mid, rho, theta))
         elif deg <= 25.0 or deg >= 155.0:
-            # Near-vertical: evaluate x at image center y = h/2
             x_mid = (rho - (h * 0.5) * np.sin(theta)) / (np.cos(theta) + 1e-8)
             if 0 <= x_mid <= w:
                 vert.append((x_mid, rho, theta))
@@ -144,27 +231,24 @@ def _detect_quad_by_hough(image_bgr: np.ndarray) -> Optional[np.ndarray]:
     horiz.sort(key=lambda t: t[0])
     vert.sort(key=lambda t: t[0])
 
-    top_line = (horiz[0][1], horiz[0][2])
-    bot_line = (horiz[-1][1], horiz[-1][2])
-    left_line = (vert[0][1], vert[0][2])
-    right_line = (vert[-1][1], vert[-1][2])
-
-    tl = _line_intersection(top_line, left_line)
-    tr = _line_intersection(top_line, right_line)
-    br = _line_intersection(bot_line, right_line)
-    bl = _line_intersection(bot_line, left_line)
+    tl = _line_intersection_rho((horiz[0][1], horiz[0][2]), (vert[0][1], vert[0][2]))
+    tr = _line_intersection_rho((horiz[0][1], horiz[0][2]), (vert[-1][1], vert[-1][2]))
+    br = _line_intersection_rho((horiz[-1][1], horiz[-1][2]), (vert[-1][1], vert[-1][2]))
+    bl = _line_intersection_rho((horiz[-1][1], horiz[-1][2]), (vert[0][1], vert[0][2]))
     if any(p is None for p in (tl, tr, br, bl)):
         return None
 
     quad = order_quad_points(np.array([tl, tr, br, bl], dtype=np.float32))
-    area = cv2.contourArea(quad)
-    if area < 0.12 * h * w:
+    if cv2.contourArea(quad) < 0.12 * h * w:
         return None
     return quad
 
 
 def detect_board_corners_auto(image_bgr: np.ndarray) -> Tuple[Optional[np.ndarray], str]:
-    """Attempt automatic chessboard corner detection (Contour quad -> Hough lines fallback)."""
+    """Automatic chessboard corner detection: CIELAB board hull -> Canny quad -> Hough lines."""
+    quad = _detect_quad_by_lab_board(image_bgr)
+    if quad is not None:
+        return quad, "lab_board_hull"
     quad = _detect_quad_by_contours(image_bgr)
     if quad is not None:
         return quad, "contour_quad"
@@ -174,29 +258,32 @@ def detect_board_corners_auto(image_bgr: np.ndarray) -> Tuple[Optional[np.ndarra
     return None, "failed"
 
 
+def _orient_quad_portrait(image_bgr: np.ndarray, quad: np.ndarray) -> np.ndarray:
+    """Ensure the board's 10-row axis maps vertically (detects sideways landscape shots)."""
+    q = order_quad_points(quad)
+    h, w = image_bgr.shape[:2]
+    w_span = 0.5 * (np.linalg.norm(q[1] - q[0]) + np.linalg.norm(q[2] - q[3]))
+    h_span = 0.5 * (np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[2] - q[1]))
+    # Only auto-rotate 90 deg when the image itself is landscape AND the quad is clearly wider than tall
+    if (w > h and w_span > h_span * 1.03) or (w_span > h_span * 1.18):
+        q = np.array([q[3], q[0], q[1], q[2]], dtype=np.float32)
+    return q
+
+
 def warp_board(
     image_bgr: np.ndarray,
     src_corners: np.ndarray,
     geom: Optional[BoardGeometry] = None,
     board_padding_ratio: float = 0.0,
+    board_padding_y: Optional[float] = None,
+    auto_portrait: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Warp an angled chessboard image into a top-down canonical 9x10 grid via Homography (Chap 04).
-
-    Args:
-        image_bgr: Input BGR image.
-        src_corners: 4 corners [TL, TR, BR, BL] in source image coordinates.
-        geom: Canonical board geometry.
-        board_padding_ratio: If src_corners are the outer wooden board edge instead of the inner
-            9x10 grid corners, specify padding as a fraction of cell_size (e.g., 0.55).
-
-    Returns:
-        (warped_bgr, H, H_inv)
-    """
+    """Warp an angled chessboard image into a top-down canonical 9x10 grid via Homography (Chap 04)."""
     geom = geom or BoardGeometry()
-    src = order_quad_points(src_corners)
+    src = _orient_quad_portrait(image_bgr, src_corners) if auto_portrait else order_quad_points(src_corners)
     dst = (
-        geom.outer_board_corners(board_padding_ratio)
-        if board_padding_ratio > 0
+        geom.outer_board_corners(board_padding_ratio, board_padding_y)
+        if (board_padding_ratio > 0 or (board_padding_y is not None and board_padding_y > 0))
         else geom.outer_grid_corners()
     )
     H = cv2.getPerspectiveTransform(src, dst)
@@ -211,7 +298,9 @@ def warp_board(
     return warped, H, H_inv
 
 
-def select_corners_interactive(image_bgr: np.ndarray, window_name: str = "Click 4 Board Corners (TL, TR, BR, BL)") -> np.ndarray:
+def select_corners_interactive(
+    image_bgr: np.ndarray, window_name: str = "Click 4 Board Corners (TL, TR, BR, BL)"
+) -> np.ndarray:
     """Interactive OpenCV fallback allowing the user to click 4 board corners."""
     display = image_bgr.copy()
     scale = min(1.0, 900.0 / max(display.shape[:2]))
@@ -232,7 +321,7 @@ def select_corners_interactive(image_bgr: np.ndarray, window_name: str = "Click 
     cv2.imshow(window_name, display)
     while len(points) < 4:
         key = cv2.waitKey(30) & 0xFF
-        if key == 27:  # ESC
+        if key == 27:
             cv2.destroyWindow(window_name)
             raise RuntimeError("Corner selection cancelled by user.")
     cv2.waitKey(250)
