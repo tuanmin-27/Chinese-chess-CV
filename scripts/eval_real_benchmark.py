@@ -232,7 +232,7 @@ def plot_comparison(rows: List[Dict[str, object]], out_path: Path) -> None:
             ax.text(bar.get_x() + bar.get_width() / 2, v + 1.2, f"{v:.0f}%", ha="center", va="bottom", fontsize=7.5)
 
     ax.set_ylabel("Piece Classification Accuracy (%)")
-    ax.set_title("Real Home-Board Xiangqi Benchmark (14 Midgame Photos, 338 Pieces)")
+    ax.set_title("Real Home-Board Xiangqi Benchmark (14 Midgame Photos, 345 GT Pieces)")
     ax.set_xticks(x)
     ax.set_xticklabels(splits)
     ax.set_ylim(0, 114)

@@ -1,78 +1,79 @@
-# Chinese-chess-CV (Xiangqi Board Recognition, Piece Counting & FEN Extraction)
+# Chinese-chess-CV — Xiangqi Board Recognition, Piece Counting & Live AR Move Assistant
 
-A Computer Vision course project that recognizes a **Chinese Chess (Cờ Tướng / Xiangqi)** board from a camera photo, counts and classifies all 14 piece types (even under arbitrary **0°–360° piece rotation**), and outputs the digital **Xiangqi FEN** board state (ready for a chess engine such as Pikafish / Fairy-Stockfish).
+A Computer Vision course project (HCMUT — Advanced Image/Video Processing, HK261) that converts a handheld photo or live webcam stream of a physical **Chinese Chess (Cờ Tướng / Xiangqi)** board into per-class piece counts, a digital **Xiangqi FEN**, and a glowing **augmented-reality (AR) best-move arrow**.
 
----
-
-## Course Techniques Applied
-
-| Pipeline Stage | Course Slide Topic | Implementation |
-| :--- | :--- | :--- |
-| **1. Board Rectification** | Chap 04 (Projective Homography & Inverse Warping), Chap 09 (Hough Line Transform) | `src/board_rectifier.py` |
-| **2. Piece Localization & Color** | Chap 06–07 (Morphology), Chap 09 (Circle Hough Transform), Chap 10–11 (HSV Segmentation) | `src/piece_detector.py` |
-| **3. Piece Recognition (Survey Comparison)** | Chap 03 (NCC Template Matching), Chap 08 (SIFT + Lowe's Ratio Test), Chap 12 (Lightweight CNN + 360° Rotation Augmentation) | `src/piece_recognizers.py` |
-| **4. Proposed Improvement** | Global **Xiangqi Rule-Constrained Decoding** (Hungarian Linear Sum Assignment enforcing max piece counts, Palace/River legal zones, and HSV color consistency) | `src/rule_postprocessor.py` |
+![Six-stage Xiangqi CV pipeline](docs/pipeline_stages.png)
 
 ---
 
-## Quick Start
+## Verified Real-Board Results (14 Midgame Photos, 345 Real Pieces)
 
-### 1. Activate Virtual Environment
+- **Automatic Board Rectification (`lab_board_hull` + auto-portrait + auto-180° flip):** **14 / 14 (`100.0%`)**
+
+### Experiment 1 — Piece Localization & Red/Black Color Classification
+
+| Detector (Course Chapter) | Precision | Recall | F1 | Color Acc | Count MAE | Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Grid-Occupancy (Ch. 6/10) | 57.2% | 95.7% | 71.6% | 96.7% | 16.57 | 124.2 ms |
+| Circle Hough Transform (Ch. 9) | 87.3% | 93.6% | 90.3% | **100.0%** | 2.64 | **103.3 ms** |
+| **CIELAB + Watershed Peaks (Ch. 6–11)** | **96.8%** | **95.4%** | **96.1%** | 99.7% | **0.36** | 152.8 ms |
+
+### Experiment 2 — 14-Class Piece Recognition & Exact Full-Board FEN Accuracy
+
+| Method (Course Chapter) | Easy (6) | Medium 360° (5) | Hard Tilt (3) | **Overall** | **Exact FEN** | Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| NCC Upright (Ch. 3) | 90.1% | 46.7% | 45.2% | 66.3% | 0 / 14 | 411 ms |
+| NCC 36-Angle (Ch. 3) | 99.3% | **100.0%** | 94.5% | 98.5% | **10 / 14** | 4,762 ms |
+| NCC 36-Angle + Rules | **100.0%** | **100.0%** | 93.2% | 98.5% | **10 / 14** | 4,933 ms |
+| **SIFT + RatioTest (Ch. 8)** | **100.0%** | **100.0%** | **95.9%** | **99.1%** *(326/329)* | **10 / 14** *(5/5 Med)* | 405 ms |
+| CNN No-Rot Aug (Ch. 12) | **100.0%** | 52.4% | 52.1% | 74.2% | 5 / 14 | 370 ms |
+| CNN 360-Rot Aug (Ch. 12) | 94.7% | 93.3% | 84.9% | 92.1% | 1 / 14 | 305 ms |
+| **CNN 360-Rot + Xiangqi Rules** | **100.0%** | 95.2% | 94.5% | **97.3%** *(+5.2%)* | **6 / 14** *(6×)* | **261 ms** |
+
+<p align="center">
+  <img src="docs/method_comparison.png" width="56%" alt="Real-board method comparison" />
+  <img src="docs/confusion_matrix.png" width="40%" alt="SIFT confusion matrix (99.1%)" />
+</p>
+
+<p align="center">
+  <img src="docs/ar_live_preview.png" width="42%" alt="AR inverse-homography move overlay on tilted board" />
+</p>
+
+---
+
+## Quick Start (Runs Immediately After `git clone`)
+
+### 1. Install Dependencies
 ```powershell
-cd D:\261\CV\Chinese-chess-CV
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
 ```
 
-### 2. Run the Full Comparative Benchmark (Synthetic Demo or Your Real Board Templates)
+### 2. Test on Included Real Midgame Sample Photos (Zero Training Needed!)
+Three clean board-cropped real sample photos (`data/samples/`) and all 63 extracted 64×64 piece templates (`data/raw/reference_pieces/`) are committed in the repo:
 ```powershell
-python scripts/run_experiments.py --boards-per-split 8 --samples-per-class 140 --epochs 15
+python scripts/infer_board.py --image data/samples/medium_sample.jpg --side red --recognizer sift
 ```
-This trains the CNNs, evaluates all 6 methods across **Easy (Upright)**, **Medium (360° Rotated)**, and **Hard (Perspective Tilt + Glare + Rotation)** splits, and writes:
-- `outputs/experiment_results.csv`
-- `outputs/method_comparison.png`
-- `outputs/confusion_matrix.png`
-- `outputs/sample_annotated_board.png`
-- `checkpoints/xiangqi_cnn_rot360.pt`
+Prints piece counts, Xiangqi FEN, recommended next move (using `engines/pikafish.exe` if present, or the built-in pure-Python Xiangqi Alpha-Beta engine), and saves an annotated board overlay to `outputs/infer_result.png`.
 
----
-
-## Using Your Physical Home Cờ Tướng Board (Zero Manual Character Labeling!)
-
-### Step A — Shoot 3–5 Starting-Position Photos (for Training Templates)
-1. Place all 32 pieces in the **standard starting position** (Red at the bottom, Black at the top).
-2. Take **3–5 photos** from near top-down under slightly different room lighting (normal, brighter, slight shadow).
-3. Save them into `data/raw/reference_pieces/` and run:
-   ```powershell
-   python scripts/extract_reference_pieces.py --auto --detected-only --images data/raw/reference_pieces/start1.jpg data/raw/reference_pieces/start2.jpg
-   python scripts/train_real_model.py --samples-per-class 160 --epochs 18
-   ```
-   This automatically detects the board via CIELAB + Convex Hull, crops all 14 real piece classes into Windows-safe folders (`red_K`..`black_p`), and trains the 360°-rotation-invariant CNN on your exact physical set.
-
-### Step B — Shoot 15–25 Real Midgame Test Board Photos
-Put your real midgame/endgame photos into `data/raw/test_boards/` across 3 difficulty levels:
-- **Easy:** Top-down, upright pieces, even lighting
-- **Medium:** Pieces randomly rotated (0°–360°) & slightly off-intersection
-- **Hard:** Tilted camera angle (~25°–35°), shadows, or glossy glare
-
-### Step C — Hands-Free Live Camera Assistant (Web App or Native Webcam)
-**Option 1 — Live Browser Web App (Recommended — AR arrow over 30 FPS live video!):**
+### 3. Launch the Hands-Free Live Camera Web App (AR Move Arrow)
 ```powershell
 python app/live_web_app.py --port 8000
 ```
-Open **`http://127.0.0.1:8000`** in Chrome/Edge, point your webcam (or phone via DroidCam/Iriun) at the match, pick **Red / Black**, and it automatically scans every ~1 second and projects the glowing green best-move arrow onto the live feed (no clicking required!).
+Open **`http://127.0.0.1:8000`** in Chrome/Edge, select **Red** or **Black**, and point your webcam (or phone camera via Iriun/DroidCam) at the match. It skips blurry frames via Laplacian variance, auto-scans every ~1.1 s, and projects the glowing green best-move arrow onto the 30 FPS live feed via inverse homography $H^{-1}$.
 
-**Option 2 — Native OpenCV Desktop Webcam Window:**
-```powershell
-python scripts/live_camera.py --camera 0 --side red
-```
+*(Or run the native OpenCV desktop webcam app: `python scripts/live_camera.py --camera 0 --side red`.)*
 
-**Option 3 — Single Photo CLI:**
-```powershell
-python scripts/infer_board.py --image data/raw/test_boards/medium_01.jpg --side red --recognizer sift
-```
-- Prints **piece counts**, **Xiangqi FEN**, and the **recommended best move** (uses `engines/pikafish.exe` if present, or the built-in pure-Python Xiangqi Alpha-Beta engine automatically).
-- Saves an annotated board overlay with a **green best-move arrow** to `outputs/infer_result.png`.
-- If lamp glare causes 1 misread square, pass a quick override: `--fix 7,1=C 2,3=.`
+### 4. Reproduce Benchmarks & Report
+- **Out-of-the-box synthetic benchmark:** `python scripts/run_experiments.py`
+- **Real 14-board benchmark** *(requires full test set in `data/raw/test_boards/`)*: `python scripts/eval_real_benchmark.py`
+- **Calibrate on a new physical board** *(zero manual labeling — shoot 2 starting-position photos)*:
+  ```powershell
+  python scripts/extract_reference_pieces.py --auto --detected-only --images start1.jpg start2.jpg
+  python scripts/train_real_model.py --samples-per-class 180 --epochs 20
+  ```
+- **Final HCMUT Course Report (PDF & LaTeX source):** [`report/Chinese_Chess_CV_Report.pdf`](report/Chinese_Chess_CV_Report.pdf) / [`report/report.tex`](report/report.tex)
 
 ---
 
@@ -81,19 +82,32 @@ python scripts/infer_board.py --image data/raw/test_boards/medium_01.jpg --side 
 ```text
 Chinese-chess-CV/
 ├── src/
-│   ├── xiangqi_constants.py   # 14 piece codes, Chinese chars, FEN helpers, Palace/River rules
-│   ├── board_rectifier.py     # Contour/Hough board corner detection + Homography warping
-│   ├── piece_detector.py      # Circle Hough Transform vs. Grid Occupancy + HSV Red/Black
-│   ├── piece_recognizers.py   # NCC (1 & 36 angles), SIFT + Ratio Test, Lightweight CNN
-│   ├── rule_postprocessor.py  # Optimal Hungarian assignment enforcing Xiangqi game rules
+│   ├── xiangqi_constants.py   # 14 piece codes, FEN helpers, Palace/River legal zones
+│   ├── board_rectifier.py     # CIELAB 4-side hull + Canny/Hough + Homography warping
+│   ├── piece_detector.py      # Lab+Watershed, Circle Hough, Grid occupancy, ink (R-G)/a*
+│   ├── piece_recognizers.py   # NCC (1 & 36 angles), SIFT + RatioTest, lighting-invariant CNN
+│   ├── rule_postprocessor.py  # Globally optimal Hungarian assignment for Xiangqi rules
+│   ├── move_advisor.py        # Pikafish UCI + built-in pure-Python Alpha-Beta Xiangqi engine
 │   ├── synthetic_generator.py # 360-deg augmentation & synthetic tilted/glare board renderer
-│   └── pipeline.py            # End-to-end photo -> FEN + overlay visualization
+│   └── pipeline.py            # End-to-end photo -> FEN + top-down & AR overlays
+├── app/
+│   └── live_web_app.py        # Hands-free 30 FPS live webcam AR assistant (browser UI)
 ├── scripts/
 │   ├── extract_reference_pieces.py
+│   ├── train_real_model.py
+│   ├── eval_real_benchmark.py
 │   ├── run_experiments.py
-│   └── infer_board.py
-├── report/
-│   └── report_outline.md      # Report blueprint aligned with all 5 course rubric items
-├── data/                      # Raw real board photos, reference crops & annotations
-└── outputs/                   # Experiment CSVs, charts & annotated visualizations
+│   ├── infer_board.py
+│   └── live_camera.py
+├── data/
+│   ├── samples/               # 3 clean real midgame samples (easy / medium / hard)
+│   ├── raw/reference_pieces/  # 63 extracted 64x64 real templates across all 14 classes
+│   └── annotations/           # Verified 14-board ground-truth FENs (real_test_gt.csv)
+├── docs/                      # README preview images
+└── report/
+    ├── Chinese_Chess_CV_Report.pdf
+    ├── report.tex             # HCMUT CSE LaTeX source
+    ├── hcmut-report.cls
+    ├── references.bib
+    └── graphics/
 ```

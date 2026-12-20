@@ -21,6 +21,17 @@ engines/
 *.pth
 *.onnx
 
+# LaTeX build artifacts (keep report.tex, hcmut-report.cls, references.bib, graphics, and final Chinese_Chess_CV_Report.pdf)
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.lof
+report/*.log
+report/*.lot
+report/*.out
+report/*.toc
+report/report.pdf
+
 # OS / Editor
 .DS_Store
 Thumbs.db
