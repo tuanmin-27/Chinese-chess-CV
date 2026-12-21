@@ -12,16 +12,18 @@ import numpy as np
 
 from .board_rectifier import (
     BoardGeometry,
+    auto_orient_warped_board,
     detect_board_corners_auto,
     select_corners_interactive,
     warp_board,
 )
+from .config import MANUAL_GRID_PADDING, REAL_BOARD_CFG
 from .move_advisor import MoveAdvice, suggest_best_move
 from .piece_detector import (
     DetectedPiece,
     detect_pieces_grid_occupancy,
     detect_pieces_hough,
-    detect_pieces_lab_watershed,
+    detect_pieces_lab_peaks,
 )
 from .piece_recognizers import BasePieceRecognizer
 from .rule_postprocessor import decode_greedy, decode_with_xiangqi_rules
@@ -161,11 +163,11 @@ def run_board_pipeline(
     recognizer: BasePieceRecognizer,
     geom: Optional[BoardGeometry] = None,
     corners: Optional[np.ndarray] = None,
-    board_padding_ratio: float = 0.54,
-    board_padding_y: Optional[float] = 0.40,
-    auto_portrait: bool = True,
+    board_padding_ratio: float = REAL_BOARD_CFG.padding_x,
+    board_padding_y: Optional[float] = REAL_BOARD_CFG.padding_y,
+    auto_portrait: bool = REAL_BOARD_CFG.auto_portrait,
     interactive_fallback: bool = False,
-    detector_mode: str = "lab_watershed",
+    detector_mode: str = "lab_peaks",
     use_xiangqi_rules: bool = True,
     manual_fixes: Optional[Dict[Tuple[int, int], Optional[str]]] = None,
     suggest_move_side: Optional[str] = None,
@@ -173,7 +175,7 @@ def run_board_pipeline(
 ) -> PipelineResult:
     """Run full Photo -> Rectify -> Detect -> Recognize -> Decode -> FEN (+ Optional Move Advice)."""
     t0 = time.perf_counter()
-    geom = geom or BoardGeometry(cell_size=80, margin=70)
+    geom = geom or BoardGeometry(cell_size=REAL_BOARD_CFG.cell_size, margin=REAL_BOARD_CFG.margin)
 
     if corners is not None:
         used_corners = corners
@@ -184,6 +186,8 @@ def run_board_pipeline(
             if interactive_fallback:
                 used_corners = select_corners_interactive(image_bgr)
                 corner_method = "interactive"
+                # Manual clicks mark the playing grid, excluding the wooden border.
+                board_padding_ratio, board_padding_y = MANUAL_GRID_PADDING
             else:
                 raise RuntimeError("Automatic board corner detection failed; pass corners or enable interactive_fallback.")
 
@@ -197,26 +201,18 @@ def run_board_pipeline(
     )
 
     def _run_detector(img: np.ndarray) -> List[DetectedPiece]:
-        if detector_mode == "lab_watershed":
-            return detect_pieces_lab_watershed(img, geom=geom)
+        if detector_mode in ("lab_peaks", "lab_watershed"):
+            return detect_pieces_lab_peaks(img, geom=geom)
         if detector_mode == "hough":
             return detect_pieces_hough(img, geom=geom)
         if detector_mode == "grid":
             return detect_pieces_grid_occupancy(img, geom=geom)
         raise ValueError(f"Unknown detector_mode '{detector_mode}'.")
 
-    detections = _run_detector(warped)
-
     # Auto-orient 180 deg if Red pieces are at the top (rows 0..4) so FEN always puts Red on rows 5..9
-    red_rows = [d.row for d in detections if d.color_hint == "red"]
-    blk_rows = [d.row for d in detections if d.color_hint == "black"]
-    if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
-        warped = cv2.rotate(warped, cv2.ROTATE_180)
-        # Update H_inv so AR points map from the 180-rotated warped frame back to raw camera coordinates!
-        w_img, h_img = float(geom.image_width), float(geom.image_height)
-        R180 = np.array([[-1.0, 0.0, w_img - 1.0], [0.0, -1.0, h_img - 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-        H_inv = H_inv @ R180
-        detections = _run_detector(warped)
+    warped, H, H_inv, detections, _ = auto_orient_warped_board(
+        warped, H, H_inv, geom, _run_detector
+    )
 
     if detections:
         probs = np.vstack(

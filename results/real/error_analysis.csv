@@ -1,0 +1,31 @@
+filename,split,row,col,ground_truth,prediction,sift_raw_prediction,color_hint,error_type,notes
+easy_04.jpg,Easy,0,8,r,,,,Rectification / Framing,Top-right Chariot clipped by camera frame edge.
+easy_04.jpg,Easy,1,6,,n,n,black,Grid misalignment,"Shifted detection from (2,6) n landing on empty (1,6)."
+easy_04.jpg,Easy,1,7,,c,c,black,Grid misalignment,"Shifted detection from (2,7) c landing on empty (1,7)."
+easy_04.jpg,Easy,2,6,n,,,,Grid misalignment,"Frame-edge hull distortion shifted (2,6) n upward to (1,6)."
+easy_04.jpg,Easy,2,7,c,,,,Grid misalignment,"Frame-edge hull distortion shifted (2,7) c upward to (1,7)."
+easy_04.jpg,Easy,2,8,,p,p,black,Grid misalignment,"Shifted detection from (3,8) p landing on empty (2,8)."
+easy_04.jpg,Easy,3,8,p,,,,Grid misalignment,"Frame-edge hull distortion shifted (3,8) p upward to (2,8)."
+hard_01.jpg,Hard,2,1,c,,,,Missed detection,Heavy cast shadow darkened Black Cannon below CIELAB L* floor.
+hard_01.jpg,Hard,2,8,,c,p,black,Grid misalignment,"Shifted detection from (3,8) p landing on empty (2,8)."
+hard_01.jpg,Hard,3,8,p,,,,Grid misalignment,"Black Soldier (3,8) shifted upward onto empty (2,8)."
+hard_01.jpg,Hard,6,7,c,,,,Grid misalignment,"Black Cannon (6,7) shifted right onto (6,8)."
+hard_01.jpg,Hard,6,8,P,c,c,black,Grid misalignment,"Black Cannon (6,7) shifted right onto GT Red Soldier (6,8); SIFT read visible glyph 'c' accurately."
+hard_01.jpg,Hard,7,6,N,,,,Grid misalignment,"Red Horse (7,6) shifted right onto empty (7,7)."
+hard_01.jpg,Hard,7,7,,N,N,red,Grid misalignment,"Shifted detection from (7,6) N landing on empty (7,7)."
+hard_01.jpg,Hard,9,4,K,,,,Grid misalignment,"Red General (9,4) shifted right onto empty (9,5)."
+hard_01.jpg,Hard,9,5,,K,K,red,Grid misalignment,"Shifted detection from (9,4) K landing on empty (9,5)."
+hard_02.jpg,Hard,0,5,a,,,,Grid misalignment,"Row-0 right shift: (0,5) a shifted onto (0,6)."
+hard_02.jpg,Hard,0,6,b,n,a,black,Grid misalignment,"Row-0 right shift: visible crop at (0,6) is Black Advisor (0,5); SIFT read 'a', Hungarian reassigned 'n' due to slot pressure."
+hard_02.jpg,Hard,0,7,r,b,b,black,Grid misalignment,"Row-0 right shift: visible crop at (0,7) is Black Elephant (0,6); SIFT read visible glyph 'b' accurately."
+hard_02.jpg,Hard,0,8,,r,r,black,Grid misalignment,"Row-0 right shift: Black Chariot (0,7) shifted onto empty (0,8)."
+hard_02.jpg,Hard,2,6,C,,,,Grid misalignment,"Red Cannon (2,6) shifted right onto empty (2,7)."
+hard_02.jpg,Hard,2,7,,C,C,red,Grid misalignment,"Shifted detection from (2,6) C landing on empty (2,7)."
+hard_02.jpg,Hard,4,4,c,,,,Missed detection,Shadowed central Black Cannon missed by chroma/luminance floor.
+hard_02.jpg,Hard,4,6,p,,,,Grid misalignment,"Black Soldier (4,6) shifted right onto empty (4,7)."
+hard_02.jpg,Hard,4,7,,c,p,black,Grid misalignment,"Shifted detection from (4,6) p landing on empty (4,7)."
+hard_03.jpg,Hard,6,0,P,,,,Missed detection,Left border Red Soldier clipped / shifted outside snap radius.
+hard_03.jpg,Hard,6,1,,c,c,black,Grid misalignment,"Shifted detection from (6,2) c landing on empty (6,1)."
+hard_03.jpg,Hard,6,2,c,,,,Grid misalignment,"Black Cannon (6,2) shifted left onto empty (6,1)."
+hard_03.jpg,Hard,7,0,,N,N,red,Grid misalignment,"Shifted detection from (7,1) N landing on empty (7,0)."
+hard_03.jpg,Hard,7,1,N,,,,Grid misalignment,"Red Horse (7,1) shifted left onto empty (7,0)."

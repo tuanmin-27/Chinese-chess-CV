@@ -12,7 +12,30 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from .xiangqi_constants import CLASS_TO_IDX, PIECE_CLASSES, piece_color
+from .xiangqi_constants import CLASS_TO_IDX, PIECE_CLASSES, piece_color, piece_folder_name
+
+
+def load_piece_templates(ref_dir: Path | str) -> Dict[str, List[np.ndarray]]:
+    """Load cropped reference templates from ref_dir/<color>_<CODE>/*.png|jpg for all 14 classes."""
+    ref_path = Path(ref_dir)
+    templates: Dict[str, List[np.ndarray]] = {}
+    for code in PIECE_CLASSES:
+        folder = ref_path / piece_folder_name(code)
+        if not folder.is_dir():
+            raise FileNotFoundError(
+                f"Missing template directory {folder}. Run scripts/extract_reference_pieces.py first."
+            )
+        imgs = [
+            cv2.imread(str(p))
+            for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.jpg"))
+        ]
+        imgs = [im for im in imgs if im is not None]
+        if not imgs:
+            raise FileNotFoundError(
+                f"No readable template crops found in {folder}. Run scripts/extract_reference_pieces.py first."
+            )
+        templates[code] = imgs
+    return templates
 
 
 def _preprocess_gray_disc(crop_bgr: np.ndarray, size: int = 64) -> np.ndarray:
@@ -87,7 +110,7 @@ class NCCTemplateRecognizer(BasePieceRecognizer):
         scores = np.full(len(PIECE_CLASSES), -1.0, dtype=np.float64)
 
         for idx, code in enumerate(PIECE_CLASSES):
-            # Optional HSV color gating prevents cross-color confusion on similar strokes
+            # Optional RGB/Lab ink color gating prevents cross-color confusion on similar strokes
             if color_hint is not None and piece_color(code) != color_hint:
                 scores[idx] = -1.5
                 continue
@@ -198,8 +221,8 @@ class SmallXiangqiCNN(nn.Module):
 
 
 def _bgr_to_tensor(crop_bgr: np.ndarray, size: int = 48) -> torch.Tensor:
-    """Build a lighting-invariant 3-channel tensor for piece classification:
-      Ch 0: CLAHE-normalized grayscale (invariant to bright vs. dim room lighting)
+    """Build an illumination-robust 3-channel tensor for piece classification:
+      Ch 0: CLAHE-normalized grayscale (robust to bright vs. dim room lighting)
       Ch 1: Red-vs-Green ink contrast (R - G) normalized cleanly (separates Red vs. Dark-Green)
       Ch 2: Sobel gradient magnitude (Chap 03 — pure character stroke geometry)
     """

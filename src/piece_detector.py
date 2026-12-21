@@ -1,4 +1,4 @@
-"""Piece localization & Red/Black color classification (Chap 06-07 Morphology, Chap 09 Hough, Chap 10-11 Lab/Watershed)."""
+"""Piece localization & Red/Black ink color classification (Chap 06-07 Morphology, Chap 09 Hough, Chap 10-11 CIELAB)."""
 
 from __future__ import annotations
 
@@ -71,12 +71,12 @@ def crop_piece_disc(
     return masked
 
 
-def classify_piece_color_hsv(crop_bgr: np.ndarray) -> Tuple[str, float]:
-    """Illumination-invariant Red vs. Black/Dark-Green ink classifier (Chap 10-11).
+def classify_piece_color_rgb_lab(crop_bgr: np.ndarray) -> Tuple[str, float]:
+    """Illumination-robust Red vs. Black/Dark-Green ink classifier (Chap 10-11).
 
     Extracts the darkest 18% stroke pixels inside the inner 68% disc (where the engraved
-    Chinese character sits) and compares their Red-vs-Green excess (R - G) and CIELAB a*.
-    Works reliably across both bright and dim room lighting and on dark-green sets!
+    Chinese character sits) and compares their RGB Red-vs-Green excess (R - G) and CIELAB a*.
+    Works reliably across both bright and dim room lighting and on dark-green sets.
     """
     size = crop_bgr.shape[0]
     yy, xx = np.ogrid[:size, :size]
@@ -103,6 +103,10 @@ def classify_piece_color_hsv(crop_bgr: np.ndarray) -> Tuple[str, float]:
     combined = 0.6 * (rg_med - 7.5) + 0.4 * ((a_med - 133.5) * 2.0)
     red_score = float(1.0 / (1.0 + np.exp(-combined / 5.0)))
     return ("red" if red_score >= 0.5 else "black"), red_score
+
+
+# Backward-compatible alias
+classify_piece_color_hsv = classify_piece_color_rgb_lab
 
 
 def _snap_to_intersection(
@@ -153,14 +157,14 @@ def _verify_disc_patch(warped_bgr: np.ndarray, cx: float, cy: float, radius: flo
     return is_piece, float(score)
 
 
-def detect_pieces_lab_watershed(
+def detect_pieces_lab_peaks(
     warped_bgr: np.ndarray,
     geom: Optional[BoardGeometry] = None,
 ) -> List[DetectedPiece]:
     """Chap 06-07 Morphology + Chap 10-11 CIELAB Segmentation + Distance-Transform Peak Separation.
 
-    Robustly detects light/white circular or elliptical piece discs on warm wooden/yellow boards,
-    separating touching back-row pieces cleanly even under perspective tilt and dim lighting.
+    Detects light/white circular or elliptical piece discs on warm wooden/yellow boards and
+    separates touching back-row pieces via Euclidean distance-transform local maxima (watershed marker stage).
     """
     geom = geom or BoardGeometry()
     lab = cv2.cvtColor(warped_bgr, cv2.COLOR_BGR2LAB)
@@ -211,7 +215,7 @@ def detect_pieces_lab_watershed(
         # Every physical Xiangqi disc has the same diameter; use a consistent canonical crop radius
         r_est = float(geom.cell_size * 0.42)
         crop = crop_piece_disc(warped_bgr, cx, cy, r_est, out_size=64)
-        color_hint, red_score = classify_piece_color_hsv(crop)
+        color_hint, red_score = classify_piece_color_rgb_lab(crop)
         score = float(dist_smooth[int(cy), int(cx)] / geom.cell_size) - 0.25 * (snap_dist / geom.cell_size)
 
         cand = DetectedPiece(
@@ -230,6 +234,10 @@ def detect_pieces_lab_watershed(
             best_per_cell[key] = cand
 
     return sorted(best_per_cell.values(), key=lambda p: (p.row, p.col))
+
+
+# Backward-compatible alias
+detect_pieces_lab_watershed = detect_pieces_lab_peaks
 
 
 def detect_pieces_hough(
@@ -278,7 +286,7 @@ def detect_pieces_hough(
             continue
 
         crop = crop_piece_disc(warped_bgr, float(cx), float(cy), float(r), out_size=64)
-        color_hint, red_score = classify_piece_color_hsv(crop)
+        color_hint, red_score = classify_piece_color_rgb_lab(crop)
         candidate = DetectedPiece(
             row=row,
             col=col,
@@ -314,7 +322,7 @@ def detect_pieces_grid_occupancy(
             ok, score = _verify_disc_patch(warped_bgr, gx, gy, radius)
             if ok and score >= score_threshold:
                 crop = crop_piece_disc(warped_bgr, gx, gy, radius, out_size=64)
-                color_hint, red_score = classify_piece_color_hsv(crop)
+                color_hint, red_score = classify_piece_color_rgb_lab(crop)
                 detected.append(
                     DetectedPiece(
                         row=r,

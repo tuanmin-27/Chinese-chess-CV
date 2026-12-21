@@ -32,8 +32,36 @@ from .xiangqi_constants import (
 )
 
 
-def _find_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Locate an installed Windows/Linux Chinese font for rendering authentic Xiangqi glyphs."""
+_VERIFIED_CJK_FONT_PATH: Optional[str] = None
+
+
+def verify_cjk_font_support(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> bool:
+    """Verify that a font renders all 14 Xiangqi Chinese glyphs as non-empty, distinct bitmaps."""
+    rendered: List[bytes] = []
+    for code in PIECE_CLASSES:
+        ch = PIECE_CHARS[code]
+        canvas = Image.new("L", (48, 48), 0)
+        draw = ImageDraw.Draw(canvas)
+        bbox = draw.textbbox((0, 0), ch, font=font)
+        tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+        if tw <= 2 or th <= 2:
+            return False
+        tx = 24.0 - tw / 2.0 - bbox[0]
+        ty = 24.0 - th / 2.0 - bbox[1]
+        draw.text((tx, ty), ch, fill=255, font=font)
+        arr = np.array(canvas)
+        if int(np.count_nonzero(arr > 40)) < 12:
+            return False
+        rendered.append(arr.tobytes())
+    return len(set(rendered)) == len(PIECE_CLASSES)
+
+
+def _find_cjk_font(size: int, strict: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Locate and validate an installed Windows/Linux/macOS CJK font for authentic Xiangqi glyphs."""
+    global _VERIFIED_CJK_FONT_PATH
+    if _VERIFIED_CJK_FONT_PATH is not None:
+        return ImageFont.truetype(_VERIFIED_CJK_FONT_PATH, size=size)
+
     candidates = [
         r"C:\Windows\Fonts\kaiu.ttf",       # DFKai-SB (Traditional Chinese Kai - authentic Cờ Tướng font!)
         r"C:\Windows\Fonts\simkai.ttf",     # KaiTi
@@ -44,13 +72,26 @@ def _find_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         r"C:\Windows\Fonts\mingliub.ttc",   # MingLiU
         "/usr/share/fonts/truetype/noto/NotoSerifCJK-Bold.ttc",
         "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
     ]
     for path in candidates:
         if Path(path).exists():
             try:
-                return ImageFont.truetype(path, size=size)
+                font = ImageFont.truetype(path, size=size)
+                if verify_cjk_font_support(font):
+                    _VERIFIED_CJK_FONT_PATH = path
+                    return font
             except OSError:
                 continue
+
+    if strict:
+        raise RuntimeError(
+            "No installed CJK font capable of rendering all 14 Xiangqi characters was found. "
+            "Install a Traditional Chinese font (e.g. Windows Chinese language pack / DFKai-SB or "
+            "`sudo apt install fonts-noto-cjk` on Linux) before running synthetic rendering."
+        )
     return ImageFont.load_default()
 
 

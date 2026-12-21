@@ -1,7 +1,7 @@
 \documentclass[oneside,final]{hcmut-report}
 
 % Symbols & math
-\usepackage{gensymb,textcomp}
+\usepackage{gensymb,textcomp,pifont}
 
 % Tables & lists
 \usepackage{array,longtable,multirow,tabularx}
@@ -16,6 +16,9 @@
 % Cross-references
 \usepackage[nameinlink]{cleveref}
 
+\newcommand{\cmark}{\ding{51}}
+\newcommand{\xmark}{--}
+
 % ==================== COVER PAGE CONFIGURATION ====================
 \deptname{Faculty of Computer Science and Engineering}
 \coursename{Advanced Image/Video Processing (HK261)}
@@ -28,6 +31,11 @@
 \reportplace{Ho Chi Minh City}
 \reporttime{December 2026}
 
+\renewcommand{\topfraction}{0.9}
+\renewcommand{\bottomfraction}{0.8}
+\renewcommand{\textfraction}{0.08}
+\renewcommand{\floatpagefraction}{0.72}
+\captionsetup{font=small}
 \begin{document}
 \coverpage
 
@@ -35,9 +43,9 @@
 \section*{Abstract}
 \addcontentsline{toc}{section}{Abstract}
 
-This project builds and evaluates a Computer Vision pipeline that turns a handheld photo or live webcam frame of a physical Chinese Chess (Xiangqi) board into per-class piece counts, a digital FEN board state, and an augmented-reality (AR) best-move arrow. Tested on 14 real midgame photos (345 pieces) across upright, randomly $360^\circ$-rotated, and tilted camera splits, automatic board rectification succeeds on 14/14 boards. For piece localization, CIELAB chroma segmentation paired with distance-transform watershed peaks reaches 96.1\% F1, 99.7\% Red/Black color accuracy, and a mean counting error of 0.36 pieces per board, ahead of Circle Hough Transform (90.3\% F1, 2.64 MAE) and grid-intersection occupancy (71.6\% F1, 16.57 MAE).
+This project builds and evaluates a Computer Vision pipeline that converts a handheld photo or live webcam frame of a physical Chinese Chess (Xiangqi) board into per-class piece counts, a digital FEN board state, and an augmented-reality (AR) best-move arrow. We evaluate the system across four explicit levels—board detection, piece localization, matched-intersection classification, and end-to-end board reconstruction—on 14 real midgame photos (345 ground-truth pieces) spanning upright, randomly $360^\circ$-rotated, and tilted camera splits. Automatic CIELAB board detection succeeds on 14/14 boards (100.0\%). For piece localization, CIELAB chroma segmentation with Euclidean distance-transform peak separation achieves 96.1\% F1 (329 TP, 11 FP, 16 FN), 99.7\% Red/Black ink accuracy, and 0.36 Count MAE, outperforming Circle Hough Transform (90.3\% F1, 2.64 MAE) and grid-intersection occupancy (71.6\% F1, 16.57 MAE).
 
-For 14-class piece recognition calibrated from just two starting-position photos (63 cropped templates, zero manual bounding-box labeling), classical SIFT with Lowe's ratio test achieves 99.1\% overall piece accuracy (326/329 detected pieces, 10/14 exact full-board FENs, 405~ms/board). A lightweight lighting-invariant CNN trained with $360^\circ$ rotation augmentation runs faster at 261~ms/board, though its raw accuracy is 92.1\% (1/14 exact FEN). Adding a global Hungarian assignment decoder that enforces Xiangqi piece-count and Palace/River rules raises the CNN to 97.3\% overall accuracy, lifts the tilted Hard split from 84.9\% to 94.5\%, and multiplies exact full-board FENs sixfold (1/14 to 6/14) at under 1~ms overhead.
+Calibrated automatically from only two starting-position photos (63 templates verified pixel-exact, zero manual bounding-box labeling), classical SIFT with Lowe's ratio test reaches 99.1\% accuracy on the 329 matched intersections (326/329), 95.18\% end-to-end piece F1, and 10/14 (71.4\%) exact full-board FENs (140.1~ms classifier runtime; 427.7~ms with rule decoding). Visual inspection confirms that all three SIFT discrepancies stem from 1-column spatial grid shifts rather than visual character misrecognition. An illumination-robust CNN trained with $360^\circ$ rotation augmentation reaches 92.1\% matched accuracy (+21.3 percentage points over a 70.8\% no-rotation control) at 94.7~ms classifier runtime, though raw exact FEN remains 1/14. A full $2^3$ ablation confirms that global Hungarian decoding enforcing Xiangqi color, Palace/River position, and inventory-count rules ($0.49 \pm 0.05$~ms decoder runtime) raises the CNN to 97.3\% matched accuracy, 93.43\% end-to-end F1, and 6/14 exact full-board FENs (399.2~ms complete CV pipeline).
 
 \vspace{0.8em}
 \noindent\textbf{Source Code:} \url{https://github.com/tuanmin-27/Chinese-chess-CV}
@@ -51,59 +59,72 @@ For 14-class piece recognition calibrated from just two starting-position photos
 % ==================== SECTION 1 ====================
 \section{Introduction and Problem Formulation}\label{sec:intro}
 
-A player sitting over a physical Chinese Chess (Xiangqi) board midgame wants a quick answer to three questions from a single phone or webcam view: which pieces are still on the board, how many remain on each side, and what move to play next. Single-label image classification (Chapter~12~\cite{dung2026slides}) cannot solve this task because one frame contains up to 32 distinct objects positioned on a 9$\times$10 intersection grid. The system must locate the board under perspective tilt, find every circular piece without double-counting, classify 14 fine-grained Chinese character classes (7 Red and 7 Black) rotated arbitrarily between $0^\circ$ and $360^\circ$, and convert the grid into a legal Xiangqi FEN string.
+A player facing a physical Chinese Chess (Xiangqi) board midgame wants three answers from a single phone or webcam view: which pieces remain on the board, how many pieces each side holds, and what move to play next. Single-label image classification (Chapter~12~\cite{dung2026slides}) cannot solve this task because one image contains up to 32 distinct objects resting on a $9\times 10$ line-intersection grid. A complete vision pipeline must locate the board under perspective tilt, localize every circular piece without double-counting, classify 14 fine-grained Chinese character classes (7 Red and 7 Black) at arbitrary $0^\circ$--$360^\circ$ orientations, and reconstruct a legal Xiangqi FEN string.
 
-Four practical constraints shape the problem on real home boards:
+Four practical constraints shape real-world home-board recognition:
 \begin{itemize}[leftmargin=*]
-  \item \textbf{Arbitrary $360^\circ$ piece rotation:} During real play, pieces land sideways or upside down. Any upright-only matcher fails immediately.
-  \item \textbf{Set-specific calligraphy and ink colors:} Physical Vietnamese sets differ from textbook fonts. Our home board prints the \textit{Zu} glyph on Red soldiers, \textit{Bing} on Dark-Green soldiers, and \textit{Bao} on Dark-Green cannons, reversing the convention used by many synthetic fonts.
-  \item \textbf{Touching discs and cast shadows:} Back-row pieces sit nearly touching each other, and indoor ceiling lamps cast dark shadows across half the board.
-  \item \textbf{All-or-nothing board sensitivity:} A board holds up to 32 pieces. Even at 95\% per-piece accuracy, the probability of an error-free 32-piece FEN is only $0.95^{32} \approx 19\%$, and one misread piece can mislead a chess engine.
+  \item \textbf{Arbitrary $360^\circ$ piece rotation:} During play, circular discs land sideways or upside down, breaking upright-only matchers.
+  \item \textbf{Set-specific calligraphy and ink conventions:} Physical Vietnamese sets differ from textbook fonts. Our board prints the \textit{Zu} glyph on Red soldiers, \textit{Bing} on Dark-Green soldiers, and \textit{Bao} on Dark-Green cannons, reversing standard synthetic conventions.
+  \item \textbf{Touching discs and cast shadows:} Back-row pieces sit nearly touching, while ceiling lights cast dark shadows across half the board.
+  \item \textbf{All-or-nothing board sensitivity:} Because a board holds up to 32 pieces, even 95\% per-piece accuracy yields only $0.95^{32} \approx 19\%$ probability of an error-free FEN, and a single wrong or shifted piece can mislead a chess engine.
 \end{itemize}
 
-This report surveys the course CV methods applicable to each stage (\Cref{sec:survey}), explains why we chose a two-stage calibrated pipeline over end-to-end object detection (\Cref{sec:approach}), reports controlled experiments and error analysis on 14 real midgame photos (\Cref{sec:experiments}), discusses remaining failure modes and improvement ideas (\Cref{sec:opinion}), and documents code reproducibility (\Cref{sec:code}).
+This study addresses three empirical research questions: (1)~\textit{How effective are classical Computer Vision methods compared with CNNs under tiny per-set training data?} (2)~\textit{How much does each Xiangqi domain constraint contribute to board recognition?} (3)~\textit{What prevents high per-piece classification accuracy from translating into exact full-board reconstruction?} We survey course techniques and related chessboard literature (\Cref{sec:survey}), justify our calibrated two-stage pipeline (\Cref{sec:approach}), present four-level experiments, a $2^3$ rule ablation, runtime profiling, and visual error analysis (\Cref{sec:experiments}), reflect on findings and unsolved challenges (\Cref{sec:opinion}), document reproducibility (\Cref{sec:code}), and conclude (\Cref{sec:conclusion}).
 
 % ==================== SECTION 2 ====================
-\section{Survey of Computer Vision Techniques}\label{sec:survey}
+\section{Survey of Computer Vision Techniques and Related Work}\label{sec:survey}
 
-Tabletop board-game recognition decomposes into three stages covered across the course syllabus~\cite{dung2026slides}: board rectification, piece localization, and piece classification. An alternative fourth family merges localization and classification into a single deep object detector.
+Tabletop board-game recognition decomposes into three modular stages covered across the course syllabus~\cite{dung2026slides}: board rectification, piece localization, and piece classification. A fourth paradigm merges localization and classification into a single deep object detector.
 
 \subsection{Board Detection and Geometric Rectification}
-Finding the 9$\times$10 playing grid starts with boundary extraction. Standard approaches combine Gaussian smoothing (Chapter~2) and Canny edge detection (Chapter~3) with either contour polygon approximation or the standard $(\rho, \theta)$ Hough Line Transform (Chapter~9~\cite{duda1972hough}). On real chessboards, pieces sit directly on the grid intersections and the central River interrupts all interior vertical lines, which fragments interior Hough lines. Segmenting the board surface in a perceptual color space such as CIELAB (Chapter~10--11) and fitting a four-sided convex hull (Chapter~6--7~\cite{gonzalez2018}) resists interior clutter when the board contrasts with the table. Once four outer corners are recovered, a 2D projective Homography estimated from four point correspondences (Chapter~4~\cite{szeliski2022}) maps the angled quadrilateral onto a canonical top-down grid via inverse warping and bilinear interpolation.
+Recovering the $9\times 10$ playing grid begins with boundary extraction. Standard pipelines pair Gaussian smoothing (Chapter~2) and Canny edge detection (Chapter~3) with contour polygon approximation or the $(\rho, \theta)$ Hough Line Transform (Chapter~9~\cite{duda1972hough}). On real Xiangqi boards, pieces sit directly on grid intersections and the central River breaks seven of the nine interior vertical lines, fragmenting Hough lines. Segmenting the board surface in perceptual CIELAB color space (Chapters~10--11) and fitting a four-sided convex hull (Chapters~6--7~\cite{gonzalez2018}) resists interior clutter whenever the board contrasts with the table. Given four outer corners, a 2D projective Homography estimated from four point correspondences (Chapter~4~\cite{szeliski2022}) warps the angled quadrilateral onto a canonical top-down grid via inverse warping and bilinear interpolation.
 
 \subsection{Piece Localization and Counting}
-Because Xiangqi pieces are flat circular discs rather than tall 3D figurines, three classical localizers apply directly:
+Because Xiangqi pieces are flat circular discs rather than tall 3D figurines, three classical localizers apply directly on the rectified board:
 \begin{itemize}[leftmargin=*]
-  \item \textbf{Grid-intersection occupancy (Chapters~6, 10):} Samples all 90 intersections on the warped grid and thresholds local edge density and intensity variance. It is simple, but grid borders and shadows trigger false detections.
-  \item \textbf{Circle Hough Transform (Chapter~9~\cite{duda1972hough}):} Votes in $(a, b, r)$ circle space using edge gradients, just like the coin-counting example in lecture. It works well on sharp top-down discs, yet perspective tilt stretches thick cylinders into ellipses and misses detections.
-  \item \textbf{Color segmentation + Watershed peaks (Chapters~6--7, 10--11~\cite{gonzalez2018}):} Thresholds disc chroma against the bare board median, closes interior character strokes morphologically, and applies a Euclidean distance transform with non-maximum suppression to split touching back-row pieces.
+  \item \textbf{Grid-intersection occupancy (Chapters~6, 10):} Probes all 90 canonical intersections using edge density, ink ratio, and intensity variance. Simple, but decorative borders, River calligraphy, and cast shadows trigger false positives.
+  \item \textbf{Circle Hough Transform (Chapter~9~\cite{duda1972hough}):} Votes in $(a, b, r)$ circle space using gradient directions, analogous to the coin-counting lecture example. Accurate on sharp top-down discs, yet perspective tilt elongates thick cylinders into ellipses and lowers recall.
+  \item \textbf{CIELAB segmentation + Distance-Transform Peaks (Chapters~6--7, 10--11~\cite{gonzalez2018}):} Thresholds disc chroma against the bare-board median, closes engraved character strokes morphologically, and detects local maxima of the Euclidean distance transform (the marker-extraction stage of marker-controlled watershed; pixel-level region flooding is omitted because only disc centers are needed) to separate touching back-row pieces.
 \end{itemize}
 
 \subsection{Rotation-Invariant Piece Recognition and Deep Detectors}
-Recognizing 14 piece classes under arbitrary $0^\circ$--$360^\circ$ rotation contrasts three core methods from the syllabus:
+Recognizing 14 piece classes under arbitrary $0^\circ$--$360^\circ$ rotation contrasts four syllabus techniques:
 \begin{itemize}[leftmargin=*]
-  \item \textbf{Normalized Cross-Correlation (Chapter~3~\cite{szeliski2022}):} Invariant to linear brightness and contrast shifts, unlike raw Sum of Squared Differences (SSD). However, NCC is not rotation-invariant; achieving $360^\circ$ coverage requires sweeping rotated templates across many angles, multiplying runtime.
-  \item \textbf{SIFT and Lowe's Ratio Test (Chapter~8~\cite{lowe2004sift}):} Detects Difference-of-Gaussian keypoints, assigns each keypoint its dominant gradient orientation, and builds a 128-dimensional orientation histogram. Matching with the nearest-to-second-nearest distance ratio handles $360^\circ$ rotation analytically with zero training, though very blurry or tiny patches yield too few keypoints.
-  \item \textbf{Convolutional Neural Networks (Chapter~12~\cite{krizhevsky2012alexnet}):} Learns hierarchical spatial filters end to end via cross-entropy loss and gradient descent. Standard convolutions are translation-equivariant but not rotation-invariant, so $360^\circ$ rotation requires explicit data augmentation during training.
-  \item \textbf{Deep Object Detectors (Chapter~13):} Two-stage detectors such as Faster R-CNN~\cite{ren2015fasterrcnn} and one-stage detectors such as SSD~\cite{liu2016ssd} and YOLO~\cite{redmon2016yolo} localize and classify all pieces in one forward pass, using Non-Maximum Suppression (NMS) to prevent duplicate counts. Their main cost is annotation: training 14 balanced classes under $360^\circ$ rotation requires hundreds of manually labeled bounding-box images per chess set.
+  \item \textbf{Normalized Cross-Correlation (Chapter~3~\cite{szeliski2022}):} Invariant to linear brightness and contrast shifts unlike raw SSD, but not rotation-invariant; $360^\circ$ coverage requires sweeping rotated templates across many angles, multiplying inference cost.
+  \item \textbf{SIFT and Lowe's Ratio Test (Chapter~8~\cite{lowe2004sift}):} Detects Difference-of-Gaussian keypoints, assigns dominant gradient orientations, and computes 128-dimensional descriptors matched via $d_1 / d_2 < \tau$. Handles $360^\circ$ rotation analytically with zero training, though severe blur reduces keypoint counts.
+  \item \textbf{Convolutional Neural Networks (Chapter~12~\cite{krizhevsky2012alexnet}):} Learns spatial stroke filters via cross-entropy loss and gradient descent. Standard convolutions are translation-equivariant rather than rotation-invariant, requiring explicit $360^\circ$ data augmentation.
+  \item \textbf{Deep Object Detectors (Chapter~13):} Two-stage Faster R-CNN~\cite{ren2015fasterrcnn} and one-stage SSD~\cite{liu2016ssd} / YOLO~\cite{redmon2016yolo} localize and classify all pieces in one forward pass using Non-Maximum Suppression (NMS), but demand hundreds of manually annotated bounding-box images per board set.
 \end{itemize}
 
-\begin{table}[H]
+\subsection{Related Work on Physical Chessboard and Xiangqi Recognition}\label{sec:related}
+Prior board-game vision research spans Western chess state recovery and Chinese chess character recognition:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Czyzewski et al.~\cite{czyzewski2020chess}} address physical Western chessboard localization and piece recognition under varied lighting and camera viewpoints using iterative Hough-line lattice extraction, corner heat-map voting, and CNN piece classification. Because their detector exploits alternating light/dark $8\times 8$ checkerboard squares, it does not directly transfer to Xiangqi's uniform-color $9\times 10$ line grid where discs sit directly atop intersections and the River interrupts vertical lines.
+  \item \textbf{W\"{o}lflein and Arandjelovi\'{c}~\cite{wolflein2021chesscog}} recover Western chess FENs from single oblique photos via RANSAC lattice homography estimation followed by CNN occupancy and piece classifiers trained on $\sim$5,000 synthetic 3D Blender renders, adapting to unseen physical sets with two starting-position photos. Our calibration adopts the same two-starting-photo principle, but adapts it to flat $360^\circ$-rotated Xiangqi discs with swapped Vietnamese calligraphy—comparing training-free SIFT directly against CNNs and adding global Hungarian game-rule decoding.
+  \item \textbf{Masouris and van Gemert~\cite{masouris2024chessred}} introduce the smartphone-captured ChessReD dataset and compare modular rectification pipelines against end-to-end neural board-state prediction directly from raw images. While end-to-end networks remove brittle hand-crafted corner rules, their study uses a large labeled dataset; our zero-bbox-label calibration targets immediate deployment on a new physical set.
+  \item \textbf{Seniman et al.~\cite{seniman2016xiangqi}} classify isolated Chinese chess piece characters using Direction Feature Extraction and a backpropagation neural network. Our evaluation also measures how accurately the system assigns each piece to a board intersection.
+  \item \textbf{Wijaya et al.~\cite{wijaya2025xiangqi}} deploy PyTorch/YOLO-based deep learning on an NVIDIA Jetson Nano to recognize all 14 Xiangqi piece classes from live webcam feeds ($\sim$22.2~ms/frame on edge GPU). Unlike our system, their approach relies on GPU edge hardware and supervised piece detection datasets rather than CPU-only two-photo calibration and global Xiangqi-rule post-processing.
+\end{itemize}
+
+\subsection{Comparative Summary}
+\Cref{tab:survey} summarizes the core CV techniques surveyed and their operational trade-offs.
+
+\begin{table}[!htbp]
   \centering
-  \caption{Comparison of CV techniques surveyed for Xiangqi piece recognition and counting.}
+  \caption{Comparison of Computer Vision techniques surveyed for Xiangqi board recognition and counting.}
   \label{tab:survey}
   \small
   \begin{tabularx}{\linewidth}{@{}l c c c >{\raggedright\arraybackslash}X@{}}
     \toprule
     \textbf{Technique} & \textbf{Chapter} & \textbf{$360^\circ$ Inv.} & \textbf{Training} & \textbf{Primary Trade-Off} \\
     \midrule
-    NCC (Upright) & Ch.\ 3 & No & Templates & Fast, breaks under piece rotation \\
-    NCC (36-Angle) & Ch.\ 3 & Sweep & Templates & High accuracy, slow ($36\times$ matching cost) \\
+    NCC (Upright) & Ch.\ 3 & No & Templates & Fast, fails under piece rotation \\
+    NCC (36-Angle) & Ch.\ 3 & Sweep & Templates & High accuracy, very slow ($36\times$ matching) \\
     SIFT + Ratio Test & Ch.\ 8 & Built-in & Templates & Strong on tiny data; sensitive to severe blur \\
     Circle Hough & Ch.\ 9 & N/A & None & Clean on top-down discs; misses tilted ellipses \\
-    Lab + Watershed & Ch.\ 6--11 & N/A & None & Splits touching discs; relies on board contrast \\
-    CNN + $360^\circ$ Aug & Ch.\ 12 & Learned & Aug.\ crops & Constant-time fast inference; needs augmentation \\
-    YOLO / Faster R-CNN & Ch.\ 13 & Learned & BBoxes & End-to-end; heavy manual labeling per board set \\
+    CIELAB + Dist.\ Peaks & Ch.\ 6--11 & N/A & None & Splits touching discs; relies on board contrast \\
+    CNN + $360^\circ$ Aug & Ch.\ 12 & Learned & Aug.\ crops & Fast constant-time inference; needs augmentation \\
+    YOLO / Faster R-CNN & Ch.\ 13 & Learned & BBoxes & End-to-end; heavy manual labeling per set \\
     \bottomrule
   \end{tabularx}
 \end{table}
@@ -112,78 +133,85 @@ Recognizing 14 piece classes under arbitrary $0^\circ$--$360^\circ$ rotation con
 \section{Design Rationale and System Architecture}\label{sec:approach}
 
 \subsection{Why We Picked a Two-Stage Calibrated Pipeline}
-We chose a two-stage pipeline (rectify and localize first, then recognize 14 classes and decode globally) over training an end-to-end YOLO detector for three concrete reasons:
+We selected a modular two-stage pipeline (rectify and localize first, then classify 14 classes and decode globally) over training an end-to-end YOLO detector for three engineering reasons:
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{Zero manual bounding-box labeling:} Public Xiangqi datasets rarely match the carved font and Red/Dark-Green glyph swap on our physical board (\Cref{fig:templates}). Instead of labeling hundreds of midgame bounding boxes by hand, taking just \textbf{two starting-position photos} supplies 63 centered real templates across all 14 classes automatically, because every piece starts on a known coordinate in \texttt{INITIAL\_FEN}.
-  \item \textbf{Controlled comparison across syllabus chapters:} Decoupling localization from classification lets us benchmark three detectors and seven recognition pipelines on the exact same rectified midgame crops.
-  \item \textbf{CPU real-time speed and domain priors:} Xiangqi obeys hard game constraints (max piece counts, Palace/River bounds, and two distinct ink colors). Encoding those constraints on top of per-piece probability vectors costs under 1~ms on CPU and directly repairs classification errors.
+  \item \textbf{Zero manual bounding-box labeling:} Public Xiangqi datasets do not match the carved font and Red/Dark-Green glyph swap on our physical board (\Cref{fig:templates}). Shooting just \textbf{two starting-position photos} automatically extracts \textbf{63 centered real templates} across all 14 classes via \texttt{INITIAL\_FEN} (31 pieces from photo~1 and 32 from photo~2, verified pixel-exact against raw calibration photos in \path{data/annotations/template_manifest.csv}).
+  \item \textbf{Controlled comparison across syllabus chapters:} Decoupling localization from classification lets us benchmark three detectors and nine recognition configurations on identical rectified crops.
+  \item \textbf{CPU speed and domain constraints:} Xiangqi enforces strict inventory counts, Palace/River legal zones, and two distinct ink colors. Solving these constraints globally via Hungarian matching costs under $0.5$~ms on CPU and repairs fine-grained classification errors without extra training data.
 \end{enumerate}
 
-\begin{figure}[H]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{graphics/fig1_pipeline_stages.png}
-  \caption[Six-stage pipeline on a rotated real midgame photo]{End-to-end six-stage pipeline on a real $360^\circ$-rotated midgame photo (\texttt{medium\_01.jpg}): (1) raw input, (2) CIELAB board mask and 4-side hull, (3) projective homography onto a 9$\times$10 grid, (4) distance-transform disc peaks, (5) SIFT + Xiangqi rule decoding (23/23 exact), and (6) inverse-homography AR best-move projection.}
+  \caption[Six-stage pipeline on a rotated real midgame photo]{End-to-end six-stage pipeline on a real $360^\circ$-rotated midgame photo (\texttt{medium\_01.jpg}): (1) raw input, (2) CIELAB board mask and 4-side hull, (3) projective homography onto a $9\times 10$ grid, (4) distance-transform disc peaks, (5) SIFT + Xiangqi rule decoding (23/23 exact), and (6) inverse-homography AR best-move projection.}
   \label{fig:pipeline}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[!htbp]
   \centering
-  \includegraphics[width=0.42\linewidth]{graphics/fig2_real_templates.png}
-  \caption[All 14 auto-extracted physical piece templates]{All 14 physical piece classes auto-extracted from two starting-position photos (no manual clicking). Note the set-specific Red Soldier (\texttt{P}) and Dark-Green Cannon (\texttt{c}) / Soldier (\texttt{p}) glyphs.}
+  \includegraphics[width=0.50\linewidth]{graphics/fig2_real_templates.png}
+  \caption[All 63 auto-extracted physical piece templates across 14 classes]{All 63 physical piece templates across 14 classes automatically extracted from two starting-position photos (no manual clicking). Note the set-specific Red Soldier (\texttt{P}) and Dark-Green Cannon (\texttt{c}) / Soldier (\texttt{p}) glyphs.}
   \label{fig:templates}
 \end{figure}
 
 \subsection{Mathematical Formulation of Each Stage}
 
 \paragraph{1. Board Segmentation and Homography Rectification.}
-In CIELAB space, our warm yellow-tan board stays above neutral chroma ($a^* \ge 129$, $b^* \ge 133$, $L^* \ge 15$) even under room shadows, while the dark table stays neutral. After a $3\times 3$ opening and $19\times 19$ closing (Chapter~6--7), we take the convex hull of the largest connected component and fit four corners $[\mathbf{p}_1, \dots, \mathbf{p}_4]$ (falling back to intersecting the four longest non-collinear hull edges when corner rooks chamfer the hull). Mapping those four points to canonical top-down grid coordinates $\mathbf{p}'_k$ yields a $3\times 3$ projective homography $\mathbf{H}$ (Chapter~4):
+In CIELAB space, our warm yellow-tan board stays above neutral chroma ($a^* \ge 129$, $b^* \ge 133$, $L^* \ge 15$) even under room shadows, while the dark table remains neutral. After $3\times 3$ morphological opening and $19\times 19$ closing (Chapters~6--7), we take the convex hull of the largest component and fit four corners $[\mathbf{p}_1, \dots, \mathbf{p}_4]$ (falling back to intersecting the four longest non-collinear hull edges when corner rooks chamfer the hull). Mapping these outer-border points (with border padding ratios $p_x = 0.54$, $p_y = 0.40$ in \texttt{REAL\_BOARD\_CFG}, or $0.0$ for manual outer-grid clicks) onto canonical top-down coordinates $\mathbf{p}'_k$ yields a $3\times 3$ projective homography $\mathbf{H}$ (Chapter~4):
 \begin{equation}
   \lambda \begin{bmatrix} x' \\ y' \\ 1 \end{bmatrix} = \mathbf{H} \begin{bmatrix} x \\ y \\ 1 \end{bmatrix},
   \qquad
   I_{\text{rect}}(x', y') = I_{\text{raw}}\!\left(\mathbf{H}^{-1}[x', y', 1]^{\top}\right).
   \label{eq:homography}
 \end{equation}
-Landscape shots are auto-rotated $90^\circ$ so the 10-row axis runs vertically; if Red pieces land on rows 0--4, the warped image rotates $180^\circ$ and $\mathbf{H}^{-1}$ is right-multiplied by the $180^\circ$ homogeneous matrix $\mathbf{R}_{180}$ so AR overlays still project accurately back onto the raw camera frame (\Cref{fig:pipeline}, Panel~6).
+Landscape photos are auto-rotated $90^\circ$ so the 10-row axis runs vertically. If Red pieces appear on rows 0--4, the warped image is rotated $180^\circ$ and both homographies are updated consistently via the involutive $180^\circ$ matrix $\mathbf{R}_{180}$:
+\begin{equation}
+  \mathbf{H}_{\text{new}} = \mathbf{R}_{180}\mathbf{H},
+  \qquad
+  \mathbf{H}_{\text{new}}^{-1} = \mathbf{H}^{-1}\mathbf{R}_{180},
+  \qquad
+  \mathbf{H}_{\text{new}}\mathbf{H}_{\text{new}}^{-1} = \mathbf{I}_3,
+  \label{eq:r180}
+\end{equation}
+ensuring AR overlays project accurately back onto upside-down camera frames (\Cref{fig:pipeline}, Panel~6).
 
-\paragraph{2. CIELAB + Distance-Transform Disc Detection and Color Separation.}
-From the central 75\% of the warped board, we compute bare-board medians $(L_{\text{bg}}, b_{\text{bg}})$. Light piece discs satisfy $b^* \le b_{\text{bg}} - \max(8,\, 0.40(b_{\text{bg}} - 128))$ and $L^* \ge \max(42,\, L_{\text{bg}} - 30)$. Closing ($11\times 11$) fills engraved character strokes; opening ($7\times 7$) strips noise. Computing the $L_2$ distance transform $D(x,y)$ and picking local maxima over a $0.52 \times \text{cell\_size}$ circular window cleanly separates touching back-row pieces. Each peak snaps to its nearest $(r, c)$ intersection and crops a fixed-radius ($0.42 \times \text{cell\_size}$) $64\times 64$ disc so scale stays consistent across all pieces.
+\paragraph{2. CIELAB + Distance-Transform Peaks and RGB/Lab Ink Separation.}
+From the central 76\% of the warped board, we estimate bare-board medians $(L_{\text{bg}}, b_{\text{bg}})$. Light piece discs satisfy $b^* \le b_{\text{bg}} - \max(8,\, 0.40(b_{\text{bg}} - 128))$ and $L^* \ge \max(42,\, L_{\text{bg}} - 30)$. Closing ($11\times 11$) fills engraved strokes; opening ($7\times 7$) removes specular noise. Computing the $L_2$ distance transform $D(x,y)$, Gaussian smoothing, and taking local maxima over a $0.52 \times \text{cell\_size}$ circular window cleanly separates touching back-row pieces. Each peak snaps to its nearest $(r, c)$ intersection and crops a canonical $64\times 64$ disc (radius $0.42 \times \text{cell\_size}$).
 
-To separate Red from Dark-Green/Black ink regardless of dim room lighting, we select only the darkest 18\% of pixels $S_{\text{ink}}$ inside the inner 68\% disc and compute a logistic color score from median red-green excess and CIELAB $a^*$:
+To separate Red from Dark-Green/Black ink across dim and bright lighting, we select the darkest 18\% of pixels $S_{\text{ink}}$ inside the inner 68\% disc and compute an RGB/Lab logistic score from median $(R-G)$ excess and CIELAB $a^*$:
 \begin{equation}
   s_{\text{red}} = \sigma\!\left(\frac{0.6\,(\operatorname{med}_{S_{\text{ink}}}(R - G) - 7.5) + 0.8\,(\operatorname{med}_{S_{\text{ink}}}(a^*) - 133.5)}{5}\right).
   \label{eq:color}
 \end{equation}
 
 \paragraph{3. Piece Recognizers (Chapters~3, 8, and 12).}
-All three recognizers output a 14-class probability vector $\mathbf{p}_i \in \Delta^{13}$ for every detected piece $i$:
+Each recognizer outputs a 14-class probability vector $\mathbf{p}_i \in \Delta^{13}$ per detected piece $i$:
 \begin{itemize}[leftmargin=*]
   \item \textbf{NCC (Chapter~3):} Computes normalized correlation
     $r(I, T) = \frac{\sum (I - \bar{I})(T - \bar{T})}{\sqrt{\sum (I - \bar{I})^2 \sum (T - \bar{T})^2}}$
-    over CLAHE-normalized inner grayscale discs, either upright (1 angle) or swept across 36 angles ($10^\circ$ steps).
-  \item \textbf{SIFT + Ratio Test (Chapter~8):} Upscales each disc to $128\times 128$ CLAHE grayscale, extracts SIFT descriptors, and counts matches against each class template passing Lowe's ratio test $d_1 / d_2 < 0.78$~\cite{lowe2004sift}, gated by the HSV/Lab color hint $s_{\text{red}}$.
-  \item \textbf{Lighting-Invariant CNN (Chapter~12):} Feeds a $48\times 48\times 3$ tensor composed of (Ch~0) zero-mean CLAHE grayscale, (Ch~1) normalized $(R - G)$ ink contrast, and (Ch~2) Sobel gradient magnitude $\sqrt{G_x^2 + G_y^2}$ (Chapter~3) into four \texttt{Conv-BN-ReLU-MaxPool} blocks ($16\to 32\to 64\to 96$ channels), \texttt{AdaptiveAvgPool2d(3,3)} to preserve stroke layout, and a 128-unit FC head trained with cross-entropy loss on 2,520 augmented crops (180/class, $0^\circ$--$360^\circ$ rotation, scale $0.84$--$1.15$, directional cast-shadow ramps, and glare spots).
+    over CLAHE-normalized inner grayscale discs, gated by the RGB/Lab color hint, either upright (1 angle) or swept across 36 angles ($10^\circ$ steps).
+  \item \textbf{SIFT + Ratio Test (Chapter~8):} Upscales each disc to $128\times 128$ CLAHE grayscale, extracts SIFT keypoints/descriptors, and counts matches passing Lowe's ratio test $d_1 / d_2 < 0.78$~\cite{lowe2004sift}, gated by the RGB/Lab color hint.
+  \item \textbf{Illumination-Robust CNN (Chapter~12):} Feeds a $48\times 48\times 3$ tensor of (Ch~0) zero-mean CLAHE grayscale, (Ch~1) normalized $(R - G)$ ink contrast, and (Ch~2) Sobel gradient magnitude $\sqrt{G_x^2 + G_y^2}$ (Chapter~3) through three \texttt{Conv-BN-ReLU-MaxPool} blocks ($16\to 32\to 64$ channels), a fourth \texttt{Conv-BN-ReLU} block ($96$ channels) with \texttt{AdaptiveAvgPool2d(3,3)} to retain stroke spatial layout, and a 128-unit FC classifier trained with cross-entropy loss on 2,520 augmented crops (180/class, $0^\circ$--$360^\circ$ rotation, scale $0.84$--$1.15$, directional shadow ramps, and glare spots).
 \end{itemize}
 
-\paragraph{4. Global Xiangqi Rule-Constrained Decoding (Our Proposed Improvement).}
-Independent argmax classification ignores board legality: it can output two Red Generals or place an Elephant across the River. We formulate board decoding for $N \le 32$ detected pieces as a minimum-cost bipartite matching problem against the 32 physical Xiangqi inventory slots $j \in \{1,\dots,32\}$ (one General, two each of Advisors, Elephants, Chariots, Horses, and Cannons, and five Soldiers per color) solved globally via the Hungarian algorithm~\cite{kuhn1955hungarian}:
+\paragraph{4. Global Xiangqi Rule-Constrained Decoding.}
+Independent argmax classification ignores game legality (e.g., predicting two Red Generals or an Elephant across the River). We formulate decoding of $N \le 32$ detections as minimum-cost bipartite matching against the 32 physical Xiangqi inventory slots $j \in \{1,\dots,32\}$ solved globally via the Hungarian algorithm~\cite{kuhn1955hungarian}:
 \begin{equation}
   \min_{\pi} \sum_{i=1}^{N} \Bigl[-\log P\!\left(c_{\pi(i)} \mid x_i\right) + \lambda_{\text{col}}\,\mathbb{I}_{\text{color}}(i, c_{\pi(i)}) + \lambda_{\text{pos}}\,\mathbb{I}_{\text{illegal}}(r_i, c_i, c_{\pi(i)})\Bigr],
   \label{eq:hungarian}
 \end{equation}
-where $\lambda_{\text{col}} = 4.0$ penalizes ink-color disagreement weighted by $s_{\text{red}}$, and $\lambda_{\text{pos}} = 12.0$ penalizes illegal Palace, Advisor-diagonal, Elephant-side, or pre-river Soldier placements.
+where $\lambda_{\text{col}} = 4.0$ penalizes RGB/Lab ink disagreement weighted by $s_{\text{red}}$, and $\lambda_{\text{pos}} = 12.0$ penalizes illegal Palace, Advisor-diagonal, Elephant-side, or pre-river Soldier squares.
 
 \paragraph{5. Live AR Camera Assistant.}
-To turn the pipeline into a usable midgame tool without clicking a shutter button, \texttt{app/live\_web\_app.py} streams 30~FPS webcam video in the browser and auto-scans every 1.1~s. Frames whose Laplacian variance $\operatorname{Var}(\nabla^2 I) < 28$ (Chapter~3) are skipped during hand motion. Valid FENs query either Pikafish (UCI) or a built-in depth-3 Xiangqi Alpha-Beta engine (enforcing Flying General, hobbled Horse legs, blocked Elephant eyes, and Cannon jump captures) and project the green move arrow back onto the live video through $\mathbf{H}^{-1}$.
-
-\noindent{\small\textit{Evidence:} \path{src/board_rectifier.py}, \path{src/piece_detector.py}, \path{src/piece_recognizers.py}, \path{src/rule_postprocessor.py}, \path{src/move_advisor.py}, \path{app/live_web_app.py}.}
+The browser application displays live webcam video, skips motion-blurred frames when Laplacian variance $\operatorname{Var}(\nabla^2 I) < 28$ (Chapter~3), queries either Pikafish (UCI) or a built-in depth-3 Xiangqi Alpha-Beta engine, and projects the move arrow onto the live frame via $\mathbf{H}^{-1}$. When CNN weights are absent, the UI disables the CNN selector explicitly rather than silently falling back to SIFT.
 
 % ==================== SECTION 4 ====================
-\section{Experiments and Error Analysis}\label{sec:experiments}
+\section{Experiments and Results}\label{sec:experiments}
 
-\subsection{Real-Board Dataset and Evaluation Protocol}
-All experiments ran on CPU (Python~3.13, OpenCV~5.1, PyTorch~2.8 CPU) on a personal benchmark of \textbf{14 handheld phone midgame photos} (345 pieces total) of our physical board, separated completely from the two starting-position calibration photos. Ground-truth FENs were manually verified intersection by intersection and stored in \texttt{data/annotations/real\_test\_gt.csv}.
+\subsection{Dataset, Experimental Setup, and Four-Level Evaluation Protocol}
+All benchmarks ran on a single CPU laptop (13th Gen Intel Core i7-1355U, 8~GB RAM, Windows~11, Python~3.13.14, OpenCV~5.1.0, PyTorch~2.8.0 CPU, SciPy~1.18.1, NumPy~2.1.3). The primary test set comprises \textbf{14 handheld midgame photos} (345 ground-truth pieces; \Cref{tab:dataset}) completely separated from the two starting-position calibration photos. Ground-truth FENs were manually verified intersection by intersection (\path{data/annotations/real_test_gt.csv}). CNN training used 180 augmented crops/class = 2,520 samples, 20 epochs, batch size 64, Adam $\text{lr} = 2.5\times 10^{-3}$. For repeatable evaluation, we distribute the weights in \path{checkpoints/xiangqi_cnn_real_rot360.pt} and \path{checkpoints/xiangqi_cnn_real_norot.pt} for the rotation and control models, respectively. If the control file is missing, the evaluator trains it once. Fresh training uses explicit seeds but may produce different scores. We note transparently that CIELAB board thresholds and outer-border padding ratios $(0.54, 0.40)$ were tuned for our single physical Vietnamese board set; generalization to other boards has not yet been tested.
 
-\begin{table}[H]
+\begin{table}[!htbp]
   \centering
   \caption{Real midgame benchmark splits (14 handheld photos, 345 ground-truth pieces).}
   \label{tab:dataset}
@@ -196,168 +224,297 @@ All experiments ran on CPU (Python~3.13, OpenCV~5.1, PyTorch~2.8 CPU) on a perso
     Medium & 5 & 105 & Near top-down, pieces randomly rotated $0^\circ$--$360^\circ$ and slightly off-grid \\
     Hard & 3 & 85 & Perspective tilt ($\sim 20^\circ$--$30^\circ$), upside-down shots, cast shadows, tight framing \\
     \midrule
-    \textbf{Total} & \textbf{14} & \textbf{345} & \textbf{14/14 (100\%) auto-rectified via CIELAB 4-side hull} \\
+    \textbf{Total} & \textbf{14} & \textbf{345} & \textbf{14/14 (100.0\%) successful board detections (Level 1)} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-We track five metrics: localization Precision/Recall/F1, Red/Black Color Accuracy, Count Mean Absolute Error ($\text{MAE} = \frac{1}{M}\sum |\hat{N}_m - N_m|$), Per-Piece Classification Accuracy on matched coordinates, Exact Full-Board FEN Accuracy (0 errors across all pieces on a board), and end-to-end Latency (ms/board).
+To avoid conflating localization and classification errors, we evaluate across \textbf{four hierarchical levels} using strict unit-consistent aggregation (piece-level micro-totals over all pieces; board-level means over all 14 boards):
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Level 1 — Board Detection:} Board Detection Success Rate (percentage of photos yielding a valid 4-corner board quadrilateral; failed images remain in all downstream denominators).
+  \item \textbf{Level 2 — Piece Localization \& Color:} Micro-averaged TP, FP, FN, Precision, Recall, F1, Red/Black Color Accuracy on matched intersections, and board-level Count $\text{MAE} = \frac{1}{14}\sum_{m=1}^{14} |\hat{N}_m - N_m|$.
+  \item \textbf{Level 3 — Matched Classification:} $\text{Acc}_{\text{matched}} = N_{\text{correct}} / N_{\text{matched}}$, evaluated over all correctly localized intersections ($N_{\text{matched}} = 329$ for our primary detector).
+  \item \textbf{Level 4 — End-to-End Reconstruction:} A piece is counted as correct only when its grid position, class, and color all match ground truth: $\text{Precision}_{\text{E2E}} = N_{\text{correct}}/N_{\text{pred}}$, $\text{Recall}_{\text{E2E}} = N_{\text{correct}}/N_{\text{GT}}$, $\text{F1}_{\text{E2E}} = 2 N_{\text{correct}}/(N_{\text{pred}} + N_{\text{GT}})$, plus Exact Full-Board FEN rate (0 errors across all 90 intersections).
+\end{enumerate}
+
+\begin{table}[!htbp]
+  \centering
+  \caption[Performance across four evaluation levels]{Four-level performance summary of the primary deployed pipeline (CIELAB + Dist-Transform Peaks + SIFT + Rules) across all 14 real midgame boards.}
+  \label{tab:fourlevel}
+  \small
+  \setlength{\tabcolsep}{3pt}\begin{tabular}{@{}llc@{}}
+    \toprule
+    \textbf{Evaluation Stage} & \textbf{Primary Metric} & \textbf{Result} \\
+    \midrule
+    Level 1: Board Detection & Detection Success Rate & 14 / 14 (100.0\%) \\
+    Level 2: Piece Localization & Localization F1 (329 TP, 11 FP, 16 FN) & 96.06\% \\
+    Level 3: Matched Classification & $\text{Acc}_{\text{matched}}$ (326 / 329) & 99.09\% \\
+    Level 4: End-to-End Recognition & $\text{F1}_{\text{E2E}}$ ($\text{P}=95.88\%$, $\text{R}=94.49\%$) & 95.18\% \\
+    Level 4: Full-Board Reconstruction & Exact Full-Board FEN Match & 10 / 14 (71.43\%) \\
+    \bottomrule
+  \end{tabular}
+\end{table}
 
 \subsection{Experiment 1: Piece Localization and Counting}
-\Cref{tab:exp1} compares all three classical detectors on the 14 auto-rectified real boards.
+\Cref{tab:exp1} compares all three classical detectors on the 14 auto-rectified boards, including the per-split breakdown of our primary detector.
 
-\begin{table}[H]
+\begin{table}[!htbp]
   \centering
-  \caption{Piece localization, Red/Black color accuracy, and counting MAE across all 14 real boards.}
+  \caption{Level 2 piece localization, ink color accuracy, and counting MAE across all 14 real boards (345 GT pieces).}
   \label{tab:exp1}
   \footnotesize
-  \setlength{\tabcolsep}{4.5pt}
-  \begin{tabular}{@{}lcccccc@{}}
+  \setlength{\tabcolsep}{2.8pt}
+  \begin{tabular}{@{}lcccccccc@{}}
     \toprule
-    \textbf{Detector (Chapter)} & \textbf{Prec.} & \textbf{Rec.} & \textbf{F1} & \textbf{Color} & \textbf{MAE} & \textbf{Latency} \\
+    \textbf{Detector / Split} & \textbf{TP} & \textbf{FP} & \textbf{FN} & \textbf{Prec.} & \textbf{Rec.} & \textbf{F1} & \textbf{Color} & \textbf{MAE} \\
     \midrule
-    Grid-Occupancy (Ch.\ 6/10) & 57.2\% & 95.7\% & 71.6\% & 96.7\% & 16.57 & 124.2~ms \\
-    Circle Hough (Ch.\ 9) & 87.3\% & 93.6\% & 90.3\% & \textbf{100.0\%} & 2.64 & \textbf{103.3~ms} \\
-    \textbf{CIELAB + Watershed (Ch.\ 6--11)} & \textbf{96.8\%} & \textbf{95.4\%} & \textbf{96.1\%} & 99.7\% & \textbf{0.36} & 152.8~ms \\
+    Grid-Occupancy (Ch.\ 6/10) & 330 & 247 & 15 & 57.2\% & 95.7\% & 71.6\% & 96.7\% & 16.57 \\
+    Circle Hough (Ch.\ 9) & 323 & 47 & 22 & 87.3\% & 93.6\% & 90.3\% & \textbf{100.0\%} & 2.64 \\
+    \textbf{CIELAB + Dist.\ Peaks (Ch.\ 6--11)} & \textbf{329} & \textbf{11} & \textbf{16} & \textbf{96.8\%} & \textbf{95.4\%} & \textbf{96.1\%} & 99.7\% & \textbf{0.36} \\
+    \midrule
+    \quad $\hookrightarrow$ Easy (6 boards, 155 GT) & 151 & 3 & 4 & 98.1\% & 97.4\% & 97.7\% & 100.0\% & 0.17 \\
+    \quad $\hookrightarrow$ Medium (5 boards, 105 GT) & 105 & 0 & 0 & 100.0\% & 100.0\% & 100.0\% & 100.0\% & 0.00 \\
+    \quad $\hookrightarrow$ Hard (3 boards, 85 GT) & 73 & 8 & 12 & 90.1\% & 85.9\% & 88.0\% & 98.6\% & 1.33 \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-Grid-Occupancy achieves high recall (95.7\%) but suffers 57.2\% precision (16.57~MAE) because decorative border motifs, River calligraphy, and cast shadows raise edge density on empty intersections. Circle Hough cuts counting error by 6$\times$ to 2.64~MAE and runs fastest (103.3~ms), yet misses discs elongated into ellipses on the tilted Hard photos and occasionally triggers on wood knots. CIELAB + Distance-Transform Watershed reaches \textbf{96.1\% F1} and \textbf{0.36 Count MAE} (105/105 pieces with 0 false positives on Medium, 154/155 on Easy), while our ink $(R-G)/a^*$ check (\Cref{eq:color}) achieves \textbf{99.7\%} Red/Dark-Green separation across all lighting conditions.
+Grid-Occupancy achieves high recall (95.7\%) but 57.2\% precision (247 FP, 16.57 MAE) because decorative border frames, River lettering, and shadows inflate local edge density on empty intersections. Circle Hough reduces false positives fivefold (47 FP, 2.64 MAE) but drops to 80.0\% recall on tilted Hard discs elongated into ellipses. CIELAB + Distance-Transform Peaks reaches \textbf{96.1\% F1} and \textbf{0.36 Count MAE}, including 105/105 (0 FP, 0 FN) on Medium and 151/155 TP on Easy (with all 3 Easy FPs and 4 FNs occurring on the single frame-clipped board \texttt{easy\_04.jpg}). Reporting TP/FP/FN alongside Count MAE is essential: a shifted piece leaves total board count unchanged ($\text{MAE}=0$) while producing both one FP and one FN.
 
-\subsection{Experiment 2: Recognition Methods and Ablations}
-Using CIELAB + Watershed detections as shared input, \Cref{tab:exp2} and \Cref{fig:comparison} benchmark seven recognition pipelines across Easy, Medium, Hard, and Overall splits.
+\subsection{Experiment 2: Piece Recognition Across Nine Configurations}
+Using identical CIELAB + Distance-Transform Peak detections and cached per-model probability vectors, \Cref{tab:exp2} and \Cref{fig:comparison} compare nine recognition configurations across Levels~3 and~4.
 
-\begin{table}[H]
+\begin{table}[!htbp]
   \centering
-  \caption{Piece classification accuracy, exact full-board FEN match, and latency across 14 real midgame boards.}
+  \caption{Levels 3 \& 4 piece classification ($\text{Acc}_{\text{matched}}$ over 329 matched intersections), end-to-end piece F1, and exact full-board FEN across 14 real midgame boards.}
   \label{tab:exp2}
   \footnotesize
-  \setlength{\tabcolsep}{4.5pt}
+  \setlength{\tabcolsep}{3.0pt}
   \begin{tabular}{@{}lcccccc@{}}
     \toprule
-    \textbf{Method (Chapter)} & \textbf{Easy} & \textbf{Med.\ ($360^\circ$)} & \textbf{Hard} & \textbf{Overall} & \textbf{Exact FEN} & \textbf{Latency} \\
+    \textbf{Method (Chapter)} & \textbf{Easy} & \textbf{Med.\ ($360^\circ$)} & \textbf{Hard} & \textbf{$\text{Acc}_{\text{matched}}$} & \textbf{$\text{F1}_{\text{E2E}}$} & \textbf{Exact FEN} \\
     \midrule
-    NCC Upright (Ch.\ 3) & 90.1\% & 46.7\% & 45.2\% & 66.3\% & 0 / 14 & 411~ms \\
-    NCC 36-Angle (Ch.\ 3) & 99.3\% & \textbf{100.0\%} & 94.5\% & 98.5\% & \textbf{10 / 14} & 4,762~ms \\
-    NCC 36-Angle + Rules & \textbf{100.0\%} & \textbf{100.0\%} & 93.2\% & 98.5\% & \textbf{10 / 14} & 4,933~ms \\
-    \textbf{SIFT + RatioTest (Ch.\ 8)} & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{95.9\%} & \textbf{99.1\%} & \textbf{10 / 14} & 405~ms \\
-    CNN No-Rot Aug (Ch.\ 12) & \textbf{100.0\%} & 52.4\% & 52.1\% & 74.2\% & 5 / 14 & 370~ms \\
-    CNN 360-Rot Aug (Ch.\ 12) & 94.7\% & 93.3\% & 84.9\% & 92.1\% & 1 / 14 & 305~ms \\
-    \textbf{CNN 360-Rot + Rules} & \textbf{100.0\%} & 95.2\% & 94.5\% & \textbf{97.3\%} & \textbf{6 / 14} & \textbf{261~ms} \\
+    NCC Upright (Ch.\ 3) & 90.1\% & 46.7\% & 45.2\% & 66.3\% & 63.65\% & 0 / 14 \\
+    NCC 36-Angle (Ch.\ 3) & 99.3\% & \textbf{100.0\%} & 94.5\% & 98.5\% & 94.60\% & \textbf{10 / 14} \\
+    NCC 36-Angle + Rules & \textbf{100.0\%} & \textbf{100.0\%} & 93.2\% & 98.5\% & 94.60\% & \textbf{10 / 14} \\
+    \textbf{SIFT + RatioTest (Ch.\ 8)} & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{95.9\%} & \textbf{99.1\%} & \textbf{95.18\%} & \textbf{10 / 14} \\
+    \textbf{SIFT + Rules} & \textbf{100.0\%} & \textbf{100.0\%} & \textbf{95.9\%} & \textbf{99.1\%} & \textbf{95.18\%} & \textbf{10 / 14} \\
+    CNN No-Rot (Ch.\ 12) & 96.0\% & 53.3\% & 43.8\% & 70.8\% & 68.03\% & 1 / 14 \\
+    CNN 360-Rot (Ch.\ 12) & 94.7\% & 93.3\% & 84.9\% & 92.1\% & 88.47\% & 1 / 14 \\
+    CNN 360-Rot + Color & 95.4\% & 95.2\% & 86.3\% & 93.3\% & 89.64\% & 1 / 14 \\
+    \textbf{CNN 360-Rot + Rules} & \textbf{100.0\%} & 95.2\% & 94.5\% & \textbf{97.3\%} & \textbf{93.43\%} & \textbf{6 / 14} \\
     \bottomrule
   \end{tabular}
 \end{table}
 
-\begin{figure}[H]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{graphics/fig3_method_comparison.png}
-  \caption[Piece classification accuracy across splits]{Per-piece classification accuracy across Easy, Medium ($360^\circ$ rotation), Hard (tilt + shadows), and Overall splits on the 14 real midgame photos.}
+  \caption[Matched piece classification accuracy across nine configurations]{Matched-intersection classification accuracy across Easy, Medium ($360^\circ$ rotation), Hard (tilt + shadows), and Overall splits for all nine recognition configurations on the 14 real midgame photos.}
   \label{fig:comparison}
 \end{figure}
 
 Four concrete findings emerge from \Cref{tab:exp2}:
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{Rotation breaks upright methods:} Moving from Easy to Medium ($360^\circ$ rotation) drops NCC Upright from 90.1\% to 46.7\% and CNN No-Rot from 100.0\% to 52.4\%. Adding $360^\circ$ augmentation lifts CNN Medium accuracy by +40.9 percentage points (52.4\% to 93.3\%).
-  \item \textbf{SIFT wins in the tiny-data regime:} With only 63 real source templates, SIFT + Lowe's ratio test reaches \textbf{99.1\% overall} (326/329 matched pieces; \Cref{fig:confusion}), including \textbf{5/5 exact FENs on Medium} and \textbf{5/6 on Easy}, with zero training time.
-  \item \textbf{NCC 36-Angle trades speed for accuracy:} Sweeping 36 angles matches SIFT's 10/14 exact FENs (98.5\% overall) but takes 4.76~s per board ($11.8\times$ slower than SIFT and $18.2\times$ slower than CNN).
-  \item \textbf{Hungarian Xiangqi rules strongly boost CNN:} Enforcing \Cref{eq:hungarian} lifts CNN 360-Rot from 92.1\% to \textbf{97.3\%} overall, jumps Hard accuracy from 84.9\% to \textbf{94.5\% (+9.6\%)}, and raises exact full-board FENs sixfold from \textbf{1/14 to 6/14} at 261~ms/board.
+  \item \textbf{Rotation destroys upright baselines:} Moving from Easy to Medium ($360^\circ$ rotation) drops NCC Upright from 90.1\% to 46.7\% and CNN No-Rot from 96.0\% to 53.3\%. Adding $360^\circ$ augmentation lifts CNN overall matched accuracy by \textbf{+21.3 percentage points} (70.8\% to 92.1\%, and +40.0 points on Medium), yet raw Exact FEN remains 1/14 because occasional single-piece confusions still occur on nearly every board.
+  \item \textbf{SIFT dominates in the tiny-data regime:} Calibrated from only 63 real templates, both SIFT + RatioTest and SIFT + Rules reach \textbf{99.1\%} matched accuracy (326/329; \Cref{fig:confusion}), \textbf{95.18\% $\text{F1}_{\text{E2E}}$}, and \textbf{10/14 Exact FENs} (5/5 Medium, 5/6 Easy) with zero training time.
+  \item \textbf{Color gating does not explain the CNN gap:} Because SIFT and NCC apply RGB/Lab color gating internally, we added \texttt{CNN 360-Rot + Color} for fairness. Color gating raises CNN from 92.1\% to 93.3\% (still 1/14 Exact FEN), confirming that SIFT's 5.8-point lead over color-gated CNN comes from superior stroke-level rotation invariance on tiny data.
+  \item \textbf{Global Xiangqi rules transform CNN usability:} Adding all three constraints raises CNN 360-Rot from 92.1\% to \textbf{97.3\%} (+5.2~pp), jumps Hard from 84.9\% to \textbf{94.5\%} (+9.6~pp), raises $\text{F1}_{\text{E2E}}$ to \textbf{93.43\%}, and multiplies Exact FENs sixfold (\textbf{1/14 to 6/14}).
 \end{enumerate}
 
-\begin{figure}[H]
+As a complementary out-of-the-box sanity check, our isolated synthetic benchmark (\texttt{scripts/run\_experiments.py}, 18 synthetic boards, 405 matched pieces, using synthetic CJK templates rather than real board crops) reproduces the same qualitative rotation trends: Circle Hough achieves 99.9\% F1, NCC Upright collapses from 91.1\% (Easy) to 25.2\% (Medium), CNN No-Rot drops from 100.0\% to 48.9\%, while rotation-aware methods recover strongly (NCC 36-Angle 91.6\%, SIFT 88.6\%, CNN 360-Rot 92.6\%). Because synthetic boards lack carved physical textures and randomly distribute pieces across all rows, the 14 physical photos remain our primary evaluation benchmark.
+
+\begin{figure}[!htbp]
   \centering
   \begin{minipage}[t]{0.49\linewidth}
     \centering
     \includegraphics[width=\linewidth]{graphics/fig4_confusion_matrix.png}
-    \caption{Confusion matrix for SIFT + RatioTest (99.1\%, only 3 errors in 329 real pieces).}
+    \caption{Confusion matrix for SIFT + RatioTest (326/329 = 99.1\% on matched intersections).}
     \label{fig:confusion}
   \end{minipage}\hfill
   \begin{minipage}[t]{0.47\linewidth}
     \centering
     \includegraphics[width=0.78\linewidth]{graphics/fig5b_ar_preview.png}
-    \caption{Live AR inverse-homography overlay on upside-down tilted \texttt{hard\_02.jpg} (\texttt{e3f5}, 897~ms via web API).}
+    \caption{Live AR inverse-homography overlay on upside-down tilted \texttt{hard\_02.jpg} (legal Red Horse move \texttt{e3f5}).}
     \label{fig:ar}
   \end{minipage}
 \end{figure}
 
-\begin{figure}[H]
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{graphics/fig5_midgame_showcase.png}
-  \caption[Midgame showcase across Easy, Medium, and Hard splits]{Qualitative midgame outputs across Easy (\texttt{easy\_01}), Medium (\texttt{medium\_01}), and Hard (\texttt{hard\_01}) splits with piece counts and best-move arrows.}
+  \caption[Qualitative midgame outputs across Easy, Medium, and Hard splits]{Qualitative midgame outputs using our deployed \textbf{SIFT + Rules} pipeline across Easy (\texttt{easy\_01}, 23/23 exact), Medium (\texttt{medium\_01}, 23/23 exact), and Hard (\texttt{hard\_01}) splits with piece counts and recommended best-move arrows.}
   \label{fig:showcase}
 \end{figure}
 
-\subsection{Error Analysis}
-Inspecting the four boards where SIFT did not achieve an exact FEN (\texttt{easy\_04} and \texttt{hard\_01--03}) isolates three concrete failure mechanisms (\Cref{fig:failures} and \Cref{tab:errors}).
+\subsection{Experiment 3: Full \texorpdfstring{$2^3$}{2x2x2} Xiangqi Rule Ablation Study}\label{sec:ablation}
+To isolate the exact contribution of each term in \Cref{eq:hungarian}, \Cref{tab:ablation} and \Cref{fig:ablation} evaluate all eight combinations of Color prior ($C$), Palace/River position rules ($P$), and Hungarian inventory count limits ($H$) on the exact same cached \texttt{CNN 360-Rot} probability matrices and detections.
 
-\begin{figure}[H]
+\begin{table}[!htbp]
+  \centering
+  \caption{Full $2^3$ ablation of Xiangqi rule decoding on identical cached CNN (360-Rot) probabilities across all 14 real boards.}
+  \label{tab:ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{4.0pt}
+  \begin{tabular}{@{}ccc ccccc@{}}
+    \toprule
+    \textbf{Color} & \textbf{Pos.} & \textbf{Count} & \textbf{Easy} & \textbf{Med.} & \textbf{Hard} & \textbf{$\text{Acc}_{\text{matched}}$ ($\text{F1}_{\text{E2E}}$)} & \textbf{Exact FEN} \\
+    \midrule
+    \xmark & \xmark & \xmark & 94.7\% & 93.3\% & 84.9\% & 92.10\% (88.47\%) & 1 / 14 \\
+    \cmark & \xmark & \xmark & 95.4\% & 95.2\% & 86.3\% & 93.31\% (89.64\%) & 1 / 14 \\
+    \xmark & \cmark & \xmark & 96.7\% & 93.3\% & 87.7\% & 93.62\% (89.93\%) & 3 / 14 \\
+    \xmark & \xmark & \cmark & 96.7\% & 93.3\% & 93.2\% & 94.83\% (91.09\%) & 2 / 14 \\
+    \cmark & \cmark & \xmark & 98.0\% & 95.2\% & 89.0\% & 95.14\% (91.39\%) & 5 / 14 \\
+    \cmark & \xmark & \cmark & 97.4\% & 95.2\% & 93.2\% & 95.74\% (91.97\%) & 2 / 14 \\
+    \xmark & \cmark & \cmark & 99.3\% & 93.3\% & 94.5\% & 96.35\% (92.55\%) & 5 / 14 \\
+    \cmark & \cmark & \cmark & \textbf{100.0\%} & \textbf{95.2\%} & \textbf{94.5\%} & \textbf{97.26\% (93.43\%)} & \textbf{6 / 14} \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=\linewidth]{graphics/fig_ablation.png}
+  \caption[Full $2^3$ Xiangqi rule ablation on cached CNN probabilities]{Monotonic, complementary gains across all eight combinations of Color prior ($C$), Palace/River position rules ($P$), and Hungarian inventory count limits ($H$) on cached CNN (360-Rot) predictions.}
+  \label{fig:ablation}
+\end{figure}
+
+The full decoder achieved the highest overall accuracy. Individual constraints affected the metrics differently. \textbf{Color prior} improves matched accuracy on Medium (+1.9~pp); \textbf{Position rules} give the largest single-factor jump in Exact FEN (1/14 to 3/14) by eliminating impossible Palace/River placements; and \textbf{Hungarian count limits} deliver the largest single-factor boost on Hard (+8.2~pp, 84.9\% to 93.2\%) by resolving correlated confusions across duplicate piece types. Together, all three reach 100.0\% on Easy (5/6 Exact FEN) and 6/14 Exact FEN overall.
+
+\subsection{Runtime Analysis}\label{sec:runtime}
+To measure runtime reliably without warm-up bias or CPU jitter artifacts, we profiled each pipeline stage independently across all 14 boards (2 warm-up passes + 5 timed passes for CV stages; 1 representative board warm-up + 3 full passes for heavy NCC 36-Angle and move search; 5 warm-ups + 50 passes for sub-millisecond decoders), plus direct end-to-end runs of the complete CV pipelines (\Cref{tab:runtime}).
+
+\begin{table}[!htbp]
+  \centering
+  \caption{Stage-wise and direct complete-pipeline CPU runtime across the 14 real boards (mean $\pm$ std across boards).}
+  \label{tab:runtime}
+  \footnotesize
+  \setlength{\tabcolsep}{4.0pt}
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    \textbf{Pipeline Stage} & \textbf{Mean $\pm$ Std (ms)} & \textbf{Runs} & \textbf{Notes} \\
+    \midrule
+    Board detection (CIELAB hull) & $69.94 \pm 7.41$ & 5 & Full $960\times 1280$ frame \\
+    Homography rectification & $3.47 \pm 0.40$ & 5 & Bilinear inverse warp \\
+    Localization: Circle Hough & $111.59 \pm 15.30$ & 5 & Fastest detector \\
+    Localization: Grid-Occupancy & $191.21 \pm 13.94$ & 5 & 90 grid probes \\
+    Localization: CIELAB + Dist.\ Peaks & $219.52 \pm 22.43$ & 5 & Primary detector \\
+    \midrule
+    Classifier: CNN (360-Rot) & $\mathbf{94.68 \pm 17.32}$ & 5 & Fastest classifier \\
+    Classifier: SIFT + RatioTest & $140.10 \pm 27.66$ & 5 & 63 templates, zero training \\
+    Classifier: NCC Upright & $157.61 \pm 28.79$ & 5 & Breaks on rotation \\
+    Classifier: NCC 36-Angle & $4901.55 \pm 895.83$ & 3 & $35\times$ slower than SIFT \\
+    \midrule
+    Decoder: Greedy argmax & $0.08 \pm 0.01$ & 50 & Negligible \\
+    Decoder: Hungarian Xiangqi rules & $0.49 \pm 0.05$ & 50 & $<1$~ms global optimization \\
+    \midrule
+    Complete CV (CNN 360-Rot + Rules) & $\mathbf{399.19 \pm 92.92}$ & 5 & Raw image to grid \\
+    Complete CV (SIFT + Rules) & $427.68 \pm 94.90$ & 5 & Raw image to grid \\
+    Move recommendation (AlphaBeta $d=3$) & $76.51 \pm 61.48$ & 3 & Separate chess search \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The CNN classifier averaged 94.7~ms per board, compared with 140.1~ms for SIFT. Full rule decoding averaged 0.49~ms, about 0.41~ms more than greedy decoding. Complete CV timing covers the input image through grid decoding and excludes FEN serialization, rendering and move search. Three inverted images (\texttt{medium\_05}, \texttt{hard\_01}, \texttt{hard\_02}) required an additional localization pass, which may explain part of the variation across boards.
+
+\subsection{Error Analysis: Visual Recognition vs.\ Spatial Registration}\label{sec:errors}
+Auditing all four boards where SIFT did not achieve an exact FEN (\texttt{easy\_04} and \texttt{hard\_01--03}; 11 FP, 16 FN, and 3 matched-intersection discrepancies overall) reveals a critical distinction between \textit{visual recognition errors} (misreading a visible character) and \textit{spatial registration errors} (assigning a detected disc to an adjacent intersection).
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.96\linewidth]{graphics/fig_error_analysis.png}
+  \caption[Spatial grid-shift analysis on hard\_02 and visual verification of all three SIFT mismatches]{Error analysis distinguishing spatial registration from visual recognition: (A) ground-truth intersections on \texttt{hard\_02.jpg}, (B) predictions with yellow displacement vectors showing coherent 1-column rightward shifts and one shadow miss at $(4,4)$, and (C) visual verification of all three matched-intersection SIFT discrepancies (\texttt{hard\_01 (6,8)}, \texttt{hard\_02 (0,6)}, \texttt{hard\_02 (0,7)}), confirming SIFT read every visible glyph (\textit{Bao}, \textit{Shi}, \textit{Xiang}) accurately.}
+  \label{fig:error_analysis}
+\end{figure}
+
+SIFT achieved \textbf{99.1\% accuracy on the 329 matched intersections}. Manual visual inspection of all three classification mismatches (\Cref{fig:error_analysis}C) confirmed that SIFT correctly recognized the visible glyphs in each crop:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{\texttt{hard\_01} at $(6,8)$:} Ground truth is Red Soldier (\texttt{P}), but the neighboring Black Cannon from $(6,7)$ shifted right onto $(6,8)$. Both the RGB/Lab color classifier (\texttt{black}) and SIFT (\texttt{c}, \textit{Bao}) read the crop accurately; this single spatial shift accounts for the sole 0.3\% ink-color error (328/329 = 99.7\%).
+  \item \textbf{\texttt{hard\_02} at $(0,6)$ and $(0,7)$:} The right half of row~0 shifted right by one column: Black Advisor $(0,5)\to(0,6)$, Black Elephant $(0,6)\to(0,7)$, and Black Chariot $(0,7)\to(0,8)$. Raw SIFT read \texttt{a} (\textit{Shi}) and \texttt{b} (\textit{Xiang}) accurately on both crops. (Under \texttt{SIFT + Rules}, $(0,6)$ falls outside the Black Palace, so positional rules reassigned the shifted Advisor to \texttt{n}, illustrating how spatial shift can interact adversely with hard positional rules.)
+\end{itemize}
+
+\begin{figure}[!htbp]
   \centering
   \includegraphics[width=\linewidth]{graphics/fig6_failure_cases.png}
-  \caption[Three observed real-world failure modes]{Three observed failure modes: (A) frame-edge clipped Black Chariot in \texttt{easy\_04}, (B) cast-shadow miss and edge shift in tilted \texttt{hard\_01}, and (C) 3D cylinder parallax shifting piece tops off intersections at $\sim 40^\circ$ tilt.}
+  \caption[Physical capture failure modes]{Physical capture failure modes: (A) frame-edge clipped Black Chariot in \texttt{easy\_04} distorting the upper-right hull corner, (B) dark cast shadow at $(2,1)$ and border shift in \texttt{hard\_01}, and (C) severe $\sim 40^\circ$ oblique tilt showing 3D cylinder parallax lifting piece tops off their base intersections.}
   \label{fig:failures}
 \end{figure}
 
-\begin{table}[H]
+\begin{table}[!htbp]
   \centering
-  \caption{Breakdown of observed real-world failure cases across the benchmark.}
+  \caption{Observed per-board errors across the four non-exact boards (strictly separating measured counts from inferred physical causes).}
   \label{tab:errors}
   \small
-  \begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X@{}}
+  \begin{tabularx}{\linewidth}{@{}l c >{\raggedright\arraybackslash}X@{}}
     \toprule
-    \textbf{Case} & \textbf{Observed Root Cause} \\
+    \textbf{Board} & \textbf{TP / FP / FN} & \textbf{Observed Error Pattern \& Physical Factors} \\
     \midrule
-    \texttt{easy\_04} & Top-right Black Chariot at $(0,8)$ was partially outside the phone frame, leaving 31/32 pieces detected despite 100.0\% classification on all 31 visible pieces. \\
-    \texttt{hard\_01} & Cast shadow darkened Black Cannon at $(2,1)$ below the $L^*$ floor, while perspective tilt shifted Red Soldier at $(6,8)$ past the snap radius. \\
-    \texttt{hard\_02--03} & Moderate tilt ($\sim 25^\circ$) clipped one border disc (\texttt{hard\_03}) or hid a shadowed central Cannon (\texttt{hard\_02}); SIFT still classified 95.9\% of detected Hard pieces correctly. \\
-    Steep $\sim 40^\circ$ tilt & Physical discs are $\sim$13~mm thick cylinders. Under steep oblique views (\Cref{fig:failures}C), the white top face projects up to one full row away from its base intersection, breaking planar Homography snapping. \\
+    \texttt{easy\_04} & 28 / 3 / 4 & Top-right Black Chariot at $(0,8)$ is clipped by the camera frame (\Cref{fig:failures}A). The resulting upper-right hull distortion shifted three nearby pieces—$(2,6)$ \texttt{n}, $(2,7)$ \texttt{c}, $(3,8)$ \texttt{p}—upward by 1 row onto $(1,6)$, $(1,7)$, $(2,8)$; SIFT classified 28/28 matched pieces accurately. \\
+    \texttt{hard\_01} & 27 / 3 / 5 & Dark cast shadow missed Black Cannon at $(2,1)$ (\Cref{fig:failures}B); four pieces shifted by 1 cell—including Red General $(9,4)\to(9,5)$ (explaining 13 \texttt{K} counts in \Cref{fig:confusion}) and Black Cannon $(6,7)\to(6,8)$. \\
+    \texttt{hard\_02} & 25 / 3 / 4 & Shadowed central Black Cannon at $(4,4)$ missed; five right-side pieces shifted right by 1 column (\Cref{fig:error_analysis}B). \\
+    \texttt{hard\_03} & 21 / 2 / 3 & Border Red Soldier $(6,0)$ missed; two left-side pieces shifted left by 1 column ($(6,2)\to(6,1)$, $(7,1)\to(7,0)$); SIFT classified 21/21 matched pieces accurately. \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
-\noindent{\small\textit{Evidence:} \path{data/annotations/real_test_gt.csv}, \path{scripts/eval_real_benchmark.py}, \path{outputs/real_detector_results.csv}, \path{outputs/real_recognizer_results.csv}.}
+We also checked whether any intersection on these four boards experienced multi-candidate collisions before nearest-intersection deduplication: the count was \textbf{0 on all four boards}. Because entire local neighborhoods shifted coherently rather than competing for a single intersection, a simple 1-to-1 Euclidean Hungarian snapping stage alone would not resolve these shifts; fixing them requires refining the grid geometry itself. While severe $\sim 40^\circ$ tilt visibly induces 3D cylinder parallax from the 13~mm piece thickness (\Cref{fig:failures}C), quantifying the exact fraction of Hard-split shift attributable to homography corner error versus 3D parallax requires sub-pixel ground-truth grid annotations left for future work.
+
 
 % ==================== SECTION 5 ====================
-\section{Opinion on the Study: Improvements and Unsolved Challenges}\label{sec:opinion}
+\section{Discussion and Personal Opinion}\label{sec:opinion}
 
-\subsection{Key Lessons from the Study}
-Two results stood out during our experiments. First, \textbf{deep learning does not automatically beat classical features when training data is tiny.} With only two calibration photos of a single physical board, SIFT beat our CNN by 7 percentage points raw (99.1\% vs.\ 92.1\%) because carved strokes on the same physical set match keypoint-to-keypoint without needing to learn rotation invariance from scratch. Where the CNN clearly wins is constant-time latency (261~ms vs.\ 405~ms for SIFT, and independent of template count) and the potential to generalize across multiple fonts once trained on diverse boards.
-
-Second, \textbf{structural post-processing has outsized value on multi-object boards.} Because Exact FEN scales roughly as $p^{32}$, even a small per-piece lift makes a big practical difference: Hungarian Xiangqi-rule decoding lifted our CNN's Exact FEN rate sixfold (1/14 to 6/14) with under 1~ms of compute. On \texttt{hard\_01--03}, however, when a localization miss removes one piece before decoding, global assignment cannot recover a missing object. That is why Exact FEN remained 0/3 on Hard despite 95.9\% piece accuracy.
-
-\subsection{Honest Limitations and Future Improvements}
-We state three clear limitations of the current system alongside concrete ways to fix them:
+\subsection{Three Evidence-Backed Conclusions from the Study}
 \begin{enumerate}[leftmargin=*]
-  \item \textbf{Single yellow-board assumption:} The automatic corner detector (\texttt{lab\_board\_hull}) relies on a warm tan/yellow board contrasting with a darker table, and the templates come from one physical set (with only $N=3$ Hard test boards). Replacing color-hull corner fitting with a small 4-corner keypoint network would support dark-wood, green, and printed paper boards on cluttered café tables.
-  \item \textbf{3D cylinder parallax under low angles:} Planar Homography maps the board surface, not the raised top face of 13~mm discs (\Cref{fig:failures}C). Keeping camera elevation above $65^\circ$ avoids this today; solving it at $35^\circ$--$45^\circ$ requires estimating the disc base point (analogous to bounding-box bottom-centers in 3D Western chess) or fitting an elliptic cylinder offset proportional to radial viewing angle.
-  \item \textbf{Temporal move tracking in live video:} Our live webcam app currently re-recognizes all pieces independently every 1.1~s. During a continuous match, tracking single-turn frame differences $|I_t - I_{t-1}|$ and validating candidate moves against legal Xiangqi transitions would keep live tracking stable through brief shadows and single-frame recognition errors.
+  \item \textbf{Classical Computer Vision remains highly effective in low-data, single-set regimes:} Calibrated from only two starting-position photos (63 templates), SIFT outperformed our CNN by 7.0~pp raw (99.1\% vs.\ 92.1\%) and 5.8~pp even after equalizing color gating (99.1\% vs.\ 93.3\%), with zero training time. Where CNNs retain a structural advantage is constant-time inference ($94.7$~ms vs.\ $140.1$~ms for SIFT, independent of template count) and the ability to learn cross-font representations if trained on diverse board sets.
+  \item \textbf{Domain knowledge delivers outsized returns on multi-object boards:} Because Exact FEN scales roughly as $p^{32}$, our 0.49~ms global Hungarian decoder lifted CNN matched accuracy by +5.2~pp and multiplied Exact FENs sixfold (1/14 to 6/14), proving that cheap structural priors can narrow most of the gap between a lightweight CNN and classical keypoint matching.
+  \item \textbf{Spatial registration—not visual character classification—is the main system bottleneck:} All three SIFT label discrepancies on matched intersections involved grid shifts. Other failures included missed detections. Improving the classifier further cannot lift Hard Exact FEN above 0/3 until geometric grid alignment is tightened.
+\end{enumerate}
+
+\subsection{Limitations and Concrete Directions for Future Work}
+We highlight four honest limitations alongside targeted engineering improvements:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Grid refinement via interior line structure (priority improvement):} Because all four non-exact boards exhibited coherent grid shifts without multi-piece collisions, the most promising classical improvement is post-warp grid refinement using directional black-hat morphology, 1D horizontal/vertical projection profiles, and RANSAC periodic grid fitting for the 9 files and 10 ranks—guarded by a confidence fallback so clean Easy/Medium boards are never degraded, and validated on newly captured held-out photos to avoid overfitting.
+  \item \textbf{Single-board color assumption and limited Hard sample size:} Automatic corner detection (\texttt{lab\_board\_hull}) assumes a warm tan/yellow board contrasting against a darker table, and our test set comes from one physical set with $N = 3$ Hard boards. Replacing color-hull fitting with a compact 4-corner keypoint CNN and expanding evaluation across dark-wood, green, and paper sets would address generalization.
+  \item \textbf{3D cylinder parallax under steep tilt:} Planar homography maps the board plane rather than the raised top face of 13~mm discs (\Cref{fig:failures}C). Maintaining camera elevation above $\sim 65^\circ$ mitigates parallax today; supporting $35^\circ$--$45^\circ$ views requires camera-pose-aware base-point estimation.
+  \item \textbf{Temporal move tracking in live video:} Our live webcam app re-recognizes all pieces independently every 1.1~s. Tracking single-turn frame differences $|I_t - I_{t-1}|$ and filtering candidate updates by legal Xiangqi moves would stabilize live gameplay against brief hand occlusions and shadows.
 \end{enumerate}
 
 % ==================== SECTION 6 ====================
 \section{Code Organization and Reproducibility}\label{sec:code}
 
-The full codebase is published at \url{https://github.com/tuanmin-27/Chinese-chess-CV}. Three clean, board-cropped real sample photos (\texttt{data/samples/}) and all 63 extracted 64$\times$64 piece templates (\texttt{data/raw/reference\_pieces/}) are committed so anyone cloning the repository can run both real-sample inference and the synthetic benchmark immediately without extra downloads.
+The codebase, official CSV results (\path{results/}), unit and regression tests (\path{tests/}), 63 extracted templates with pixel-exact provenance (\path{data/annotations/template_manifest.csv}), three board-cropped real sample photos (\path{data/samples/}), and both locked real-board CNN checkpoints (\path{xiangqi_cnn_real_rot360.pt} and \path{xiangqi_cnn_real_norot.pt}) are included in the submission. Project repository:
 
-\begin{table}[H]
+\noindent\url{https://github.com/tuanmin-27/Chinese-chess-CV}
+
+\noindent To protect home-environment privacy, the 14 uncropped raw benchmark photos in \path{data/raw/test_boards/} are excluded from the public repository and packaged in a separate private archive. Without these images, \path{tests/test_regression_real.py} skips gracefully and \path{eval_real_benchmark.py} prints a clear data-location notice. Synthetic rendering validates installed CJK font support automatically (on Linux, install \texttt{fonts-noto-cjk}).
+
+\begin{table}[!htbp]
   \centering
-  \caption{Core repository modules and exact commands to reproduce the experiments and live app.}
+  \caption{Core repository modules and verified commands to reproduce tests, benchmarks, and the live AR assistant.}
   \label{tab:repro}
   \small
   \begin{tabularx}{\linewidth}{@{}l >{\raggedright\arraybackslash}X@{}}
     \toprule
-    \textbf{Task / Module} & \textbf{Location and Command} \\
+    \textbf{Module / Task} & \textbf{Location and Exact Command} \\
     \midrule
-    Core CV modules & \path{src/board_rectifier.py}, \path{src/piece_detector.py}, \path{src/piece_recognizers.py}, \path{src/rule_postprocessor.py}, \path{src/move_advisor.py}, \path{src/pipeline.py} \\
-    Extract real templates & \texttt{python} \path{scripts/extract_reference_pieces.py} \texttt{-{}-auto -{}-detected-only -{}-images <start1.jpg> <start2.jpg>} \\
-    Real 14-board benchmark & \texttt{python} \path{scripts/eval_real_benchmark.py} (reproduces \Cref{tab:exp1,tab:exp2} and \Cref{fig:comparison,fig:confusion,fig:showcase}) \\
-    Synthetic benchmark & \texttt{python} \path{scripts/run_experiments.py} (runs out of the box with no extra photos) \\
-    Single-photo inference & \texttt{python} \path{scripts/infer_board.py} \texttt{-{}-image} \path{data/samples/medium_sample.jpg} \texttt{-{}-side red -{}-recognizer sift} \\
-    Live AR camera web app & \texttt{python} \path{app/live_web_app.py} \texttt{-{}-port 8000} (open \url{http://127.0.0.1:8000}); or desktop webcam \texttt{python} \path{scripts/live_camera.py} \\
+    Core CV \& metrics & \path{src/config.py}, \path{src/board_rectifier.py}, \path{src/piece_detector.py}, \path{src/piece_recognizers.py}, \path{src/rule_postprocessor.py}, \path{src/evaluation_metrics.py}, \path{src/pipeline.py} \\
+    Unit \& regression tests & \texttt{python -m unittest discover -s tests -v} \\
+    Single-photo inference & \texttt{python scripts/infer\_board.py -{}-image data/samples/medium\_sample.jpg -{}-side red -{}-recognizer sift} (or \texttt{-{}-recognizer cnn}) \\
+    Synthetic benchmark & \texttt{python scripts/run\_experiments.py} (isolated synthetic templates; \texttt{-{}-use-real-templates} for cross-domain test) \\
+    Real 14-board benchmark & \texttt{python scripts/eval\_real\_benchmark.py} (uses locked checkpoints; add \texttt{-{}-skip-latency} for fast accuracy check or \texttt{-{}-retrain} into \path{checkpoints/retrained/}) \\
+    Regenerate report figures & \texttt{python scripts/generate\_report\_figures.py} (reads strictly from \path{results/real/*.csv}) \\
+    Live AR camera web app & \texttt{python app/live\_web\_app.py -{}-port 8000} (open \url{http://127.0.0.1:8000}); desktop OpenCV: \texttt{python scripts/live\_camera.py} \\
     \bottomrule
   \end{tabularx}
 \end{table}
 
+
+% ==================== SECTION 7 ====================
+\section{Conclusion}\label{sec:conclusion}
+
+On 14 photos of one physical Xiangqi set, the system detected every board and localized pieces with 96.06\% F1. SIFT correctly labeled 326 of 329 matched intersections and yielded 95.18\% end-to-end piece F1. The deployed SIFT pipeline reconstructed 10 of 14 boards exactly and averaged 427.7~ms per board. The full rule decoder raised CNN accuracy from 92.1\% to 97.3\% and exact matches from one to six boards. All three SIFT label discrepancies involved shifts to adjacent intersections. Future work should test grid refinement and parallax compensation on new camera views and additional chess sets.
+
 % ==================== REFERENCES ====================
-\clearpage
 \bibliographystyle{plain}
 \bibliography{references}
 

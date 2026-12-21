@@ -56,7 +56,7 @@ def decode_with_xiangqi_rules(
       - Rows: N detected pieces on the board (N <= 32).
       - Columns: 32 physical Xiangqi piece slots (1x K, 2x A/B/R/N/C, 5x P per color).
       - Cost(i, slot_c) = -log P(class=c | crop_i)
-                          + color_mismatch_penalty (if HSV color disagrees)
+                          + color_mismatch_penalty (if RGB/Lab color disagrees)
                           + illegal_penalty (if position violates Palace / River rules)
     """
     n = len(detections)
@@ -76,7 +76,7 @@ def decode_with_xiangqi_rules(
         for j, code in enumerate(PIECE_CLASSES):
             if use_color_prior:
                 want_red = piece_color(code) == "red"
-                # Confidence-weighted color mismatch penalty from Chap 10-11 HSV classifier
+                # Confidence-weighted color mismatch penalty from Chap 10-11 RGB/Lab classifier
                 if want_red and det.color_hint == "black":
                     adjusted_log_probs[i, j] -= color_mismatch_penalty * (1.0 - det.red_score)
                 elif (not want_red) and det.color_hint == "red":

@@ -1,0 +1,34 @@
+{
+  "timestamp_utc": "2026-12-21T09:19:08.633701+00:00",
+  "retrained_mode": false,
+  "python_version": "3.13.14",
+  "platform": "Windows-11-10.0.26300-SP0",
+  "processor": "Intel64 Family 6 Model 186 Stepping 3, GenuineIntel",
+  "torch_threads": 10,
+  "opencv_version": "5.1.0",
+  "pytorch_version": "2.8.0+cpu",
+  "scipy_version": "1.18.1",
+  "numpy_version": "2.1.3",
+  "real_board_cfg": {
+    "cell_size": 80,
+    "margin": 70,
+    "padding_x": 0.54,
+    "padding_y": 0.4,
+    "auto_portrait": true
+  },
+  "latency_measured_this_run": false,
+  "training_defaults_for_missing_control": {
+    "samples_per_class": 180,
+    "total_augmented_samples": 2520,
+    "epochs": 20,
+    "batch_size": 64,
+    "learning_rate": 0.0025,
+    "seed": 42,
+    "n_reference_templates": 63,
+    "n_reference_photos": 2
+  },
+  "checkpoints": {
+    "xiangqi_cnn_real_rot360.pt": "b962aab2493cf489bd0e007aaa20f92450b48784aebbcafbea6e24248a93d810",
+    "xiangqi_cnn_real_norot.pt": "1deeceaa832779bb1fd580a86c3e020fb67e0ec46cefdbb6e8d3deb8eaab810a"
+  }
+}

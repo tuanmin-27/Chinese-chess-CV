@@ -20,9 +20,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.piece_recognizers import CNNPieceRecognizer, SIFTPieceRecognizer
+from src.config import LAP_BLUR_THRESHOLD, REAL_CNN_ROT360_CKPT, REAL_REF_DIR
+from src.piece_recognizers import CNNPieceRecognizer, SIFTPieceRecognizer, load_piece_templates
 from src.pipeline import run_board_pipeline
-from src.xiangqi_constants import PIECE_CLASSES, piece_folder_name
 
 
 def main() -> None:
@@ -31,20 +31,21 @@ def main() -> None:
     parser.add_argument("--side", choices=["red", "black"], default="red")
     parser.add_argument("--recognizer", choices=["sift", "cnn"], default="sift")
     parser.add_argument("--interval", type=float, default=1.0, help="Seconds between automatic board scans.")
-    parser.add_argument("--ref-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
-    parser.add_argument("--weights", type=Path, default=ROOT / "checkpoints" / "xiangqi_cnn_rot360.pt")
+    parser.add_argument("--ref-dir", type=Path, default=REAL_REF_DIR)
+    parser.add_argument("--weights", type=Path, default=REAL_CNN_ROT360_CKPT)
     args = parser.parse_args()
 
-    templates = {}
-    for code in PIECE_CLASSES:
-        folder = args.ref_dir / piece_folder_name(code)
-        templates[code] = [cv2.imread(str(p)) for p in sorted(folder.glob("*.png")) if cv2.imread(str(p)) is not None]
+    templates = load_piece_templates(args.ref_dir)
 
     recs = {"sift": SIFTPieceRecognizer(templates)}
     if args.weights.exists():
         recs["cnn"] = CNNPieceRecognizer.load(args.weights)
+    elif args.recognizer == "cnn":
+        raise FileNotFoundError(
+            f"CNN checkpoint not found at {args.weights}. Run `python scripts/train_real_model.py` or use --recognizer sift."
+        )
 
-    rec_key = args.recognizer if args.recognizer in recs else "sift"
+    rec_key = args.recognizer
     side = args.side
     paused = False
 
@@ -68,12 +69,12 @@ def main() -> None:
             if (not paused) and (now - last_scan >= args.interval):
                 last_scan = now
                 sharp = float(cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
-                if sharp >= 28.0:
+                if sharp >= LAP_BLUR_THRESHOLD:
                     try:
                         last_result = run_board_pipeline(
                             frame,
                             recognizer=recs[rec_key],
-                            detector_mode="lab_watershed",
+                            detector_mode="lab_peaks",
                             use_xiangqi_rules=True,
                             suggest_move_side=side,
                         )

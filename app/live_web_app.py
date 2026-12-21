@@ -31,20 +31,17 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.board_rectifier import BoardGeometry, detect_board_corners_auto, warp_board
+from src.board_rectifier import BoardGeometry, auto_orient_warped_board, detect_board_corners_auto, warp_board
+from src.config import LAP_BLUR_THRESHOLD, REAL_BOARD_CFG, REAL_CNN_ROT360_CKPT, REAL_REF_DIR
 from src.move_advisor import suggest_best_move
-from src.piece_detector import detect_pieces_lab_watershed
-from src.piece_recognizers import BasePieceRecognizer, CNNPieceRecognizer, SIFTPieceRecognizer
+from src.piece_detector import detect_pieces_lab_peaks
+from src.piece_recognizers import BasePieceRecognizer, CNNPieceRecognizer, SIFTPieceRecognizer, load_piece_templates
 from src.pipeline import visualize_predictions
 from src.rule_postprocessor import decode_with_xiangqi_rules
 from src.xiangqi_constants import (
-    BOARD_COLS,
-    BOARD_ROWS,
-    PIECE_CLASSES,
     PIECE_NAMES_EN,
     board_to_fen,
     count_pieces,
-    piece_folder_name,
 )
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -123,9 +120,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       <button id="btnRed" class="active-red">Side: RED</button>
       <button id="btnBlack">Side: BLACK</button>
       <select id="recSelect" title="Recognizer">
-        <option value="sift" selected>SIFT (99.1% acc)</option>
-        <option value="cnn">CNN (Fastest)</option>
+        <option value="sift" selected>SIFT + Rules (99.1% matched)</option>
+        <option value="cnn" id="cnnOpt">CNN + Rules (Fastest)</option>
       </select>
+      <span id="cnnHint" style="display:none; font-size:0.78rem; color:#fcd34d;"></span>
       <select id="intervalSelect" title="Scan interval">
         <option value="700">Every 0.7s</option>
         <option value="1100" selected>Every 1.1s</option>
@@ -184,6 +182,8 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const btnRed = document.getElementById('btnRed');
     const btnBlack = document.getElementById('btnBlack');
     const recSelect = document.getElementById('recSelect');
+    const cnnOpt = document.getElementById('cnnOpt');
+    const cnnHint = document.getElementById('cnnHint');
     const intervalSelect = document.getElementById('intervalSelect');
     const fileInput = document.getElementById('fileInput');
 
@@ -425,7 +425,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
       if (lastAR) drawAR(lastAR.ar, lastAR.w, lastAR.h);
     });
 
-    // Auto-start camera on page load
+    async function syncBackendCapabilities() {
+      try {
+        const resp = await fetch('/health');
+        const info = await resp.json();
+        if (!info.cnn_available) {
+          cnnOpt.disabled = true;
+          cnnOpt.textContent = 'CNN (Checkpoint missing)';
+          if (recSelect.value === 'cnn') recSelect.value = 'sift';
+          cnnHint.style.display = 'inline';
+          cnnHint.textContent = info.cnn_help || 'CNN disabled: run python scripts/train_real_model.py';
+        }
+      } catch (_) {}
+    }
+
+    // Check available models, then auto-start camera on page load
+    syncBackendCapabilities();
     startCamera();
   </script>
 </body>
@@ -434,38 +449,57 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
 
 class LiveAssistantState:
-    """Thread-safe holder for loaded SIFT & CNN recognizers."""
+    """Thread-safe holder for loaded SIFT & optional CNN recognizers."""
 
     def __init__(self, ref_dir: Path, cnn_weights: Path, engine_path: Optional[Path] = None):
-        self.geom = BoardGeometry(cell_size=80, margin=70)
+        self.geom = BoardGeometry(cell_size=REAL_BOARD_CFG.cell_size, margin=REAL_BOARD_CFG.margin)
         self.engine_path = engine_path
+        self.cnn_weights = Path(cnn_weights)
         self.lock = threading.Lock()
 
-        templates: Dict[str, List[np.ndarray]] = {}
-        for code in PIECE_CLASSES:
-            folder = ref_dir / piece_folder_name(code)
-            imgs = [cv2.imread(str(p)) for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.jpg"))]
-            imgs = [im for im in imgs if im is not None]
-            if not imgs:
-                raise FileNotFoundError(f"Missing piece templates in {folder}")
-            templates[code] = imgs
-
+        templates = load_piece_templates(ref_dir)
         self.recognizers: Dict[str, BasePieceRecognizer] = {
             "sift": SIFTPieceRecognizer(templates),
         }
-        if cnn_weights.exists():
-            self.recognizers["cnn"] = CNNPieceRecognizer.load(cnn_weights)
+        if self.cnn_weights.is_file():
+            self.recognizers["cnn"] = CNNPieceRecognizer.load(self.cnn_weights)
+
+    @property
+    def cnn_available(self) -> bool:
+        return "cnn" in self.recognizers
 
     def analyze_frame(
         self,
         image_bgr: np.ndarray,
         side: str = "red",
         recognizer_key: str = "sift",
-        blur_threshold: float = 28.0,
+        blur_threshold: float = LAP_BLUR_THRESHOLD,
     ) -> Dict[str, Any]:
         import time
 
         t0 = time.perf_counter()
+
+        if recognizer_key not in self.recognizers:
+            if recognizer_key == "cnn":
+                return {
+                    "ok": False,
+                    "skipped_blur": False,
+                    "error_code": "cnn_unavailable",
+                    "recognizer_key": None,
+                    "recognizer": None,
+                    "message": (
+                        f"CNN checkpoint not found at {self.cnn_weights}. "
+                        "Download or run `python scripts/train_real_model.py`, or switch to SIFT."
+                    ),
+                }
+            return {
+                "ok": False,
+                "skipped_blur": False,
+                "error_code": "unknown_recognizer",
+                "recognizer_key": None,
+                "recognizer": None,
+                "message": f"Unknown recognizer '{recognizer_key}'. Available: {list(self.recognizers.keys())}",
+            }
 
         # Chap 03 Laplacian sharpness guard: skip blurry frames during hand movement
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY)
@@ -477,28 +511,21 @@ class LiveAssistantState:
         if quad is None:
             return {"ok": False, "skipped_blur": False, "message": "Board not found — show all 4 corners"}
 
-        warped, _, H_inv = warp_board(
+        warped, H, H_inv = warp_board(
             image_bgr,
             quad,
             geom=self.geom,
-            board_padding_ratio=0.54,
-            board_padding_y=0.40,
-            auto_portrait=True,
+            board_padding_ratio=REAL_BOARD_CFG.padding_x,
+            board_padding_y=REAL_BOARD_CFG.padding_y,
+            auto_portrait=REAL_BOARD_CFG.auto_portrait,
         )
-        dets = detect_pieces_lab_watershed(warped, geom=self.geom)
+        warped, H, H_inv, dets, _ = auto_orient_warped_board(
+            warped, H, H_inv, self.geom, lambda img: detect_pieces_lab_peaks(img, geom=self.geom)
+        )
         if len(dets) < 2:
             return {"ok": False, "skipped_blur": False, "message": "Too few pieces detected"}
 
-        red_rows = [d.row for d in dets if d.color_hint == "red"]
-        blk_rows = [d.row for d in dets if d.color_hint == "black"]
-        if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
-            warped = cv2.rotate(warped, cv2.ROTATE_180)
-            w_img, h_img = float(self.geom.image_width), float(self.geom.image_height)
-            R180 = np.array([[-1.0, 0.0, w_img - 1.0], [0.0, -1.0, h_img - 1.0], [0.0, 0.0, 1.0]], dtype=np.float64)
-            H_inv = H_inv @ R180
-            dets = detect_pieces_lab_watershed(warped, geom=self.geom)
-
-        rec = self.recognizers.get(recognizer_key, self.recognizers["sift"])
+        rec = self.recognizers[recognizer_key]
         with self.lock:
             probs = np.vstack([rec.predict_proba(d.crop_bgr, color_hint=d.color_hint) for d in dets])
 
@@ -532,7 +559,8 @@ class LiveAssistantState:
         return {
             "ok": True,
             "corner_method": corner_method,
-            "recognizer": rec.name,
+            "recognizer_key": recognizer_key,
+            "recognizer": f"{rec.name} + Rules",
             "num_pieces": len(dets),
             "red_count": sum(v for k, v in counts.items() if k.isupper()),
             "black_count": sum(v for k, v in counts.items() if k.islower()),
@@ -569,7 +597,19 @@ def make_handler(state: LiveAssistantState):
                 self.end_headers()
                 self.wfile.write(body)
             elif self.path == "/health":
-                self._send_json({"status": "ok", "recognizers": list(state.recognizers.keys())})
+                self._send_json(
+                    {
+                        "status": "ok",
+                        "recognizers": list(state.recognizers.keys()),
+                        "cnn_available": state.cnn_available,
+                        "cnn_weights": str(state.cnn_weights),
+                        "cnn_help": (
+                            None
+                            if state.cnn_available
+                            else "CNN disabled (missing checkpoint): download official weights or run `python scripts/train_real_model.py`."
+                        ),
+                    }
+                )
             else:
                 self.send_error(HTTPStatus.NOT_FOUND)
 
@@ -607,8 +647,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Start the hands-free Xiangqi Live Camera Web App.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--ref-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
-    parser.add_argument("--weights", type=Path, default=ROOT / "checkpoints" / "xiangqi_cnn_rot360.pt")
+    parser.add_argument("--ref-dir", type=Path, default=REAL_REF_DIR)
+    parser.add_argument("--weights", type=Path, default=REAL_CNN_ROT360_CKPT)
     parser.add_argument("--engine", type=Path, default=None, help="Optional Pikafish UCI executable path.")
     args = parser.parse_args()
 

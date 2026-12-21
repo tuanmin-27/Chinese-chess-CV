@@ -19,11 +19,13 @@ sys.path.insert(0, str(ROOT))
 
 from src.board_rectifier import (
     BoardGeometry,
+    auto_orient_warped_board,
     detect_board_corners_auto,
     select_corners_interactive,
     warp_board,
 )
-from src.piece_detector import crop_piece_disc, detect_pieces_lab_watershed
+from src.config import MANUAL_GRID_PADDING, REAL_BOARD_CFG, REAL_REF_DIR
+from src.piece_detector import crop_piece_disc, detect_pieces_lab_peaks
 from src.xiangqi_constants import BOARD_COLS, BOARD_ROWS, INITIAL_FEN, fen_to_board, piece_color, piece_folder_name
 
 
@@ -32,15 +34,15 @@ def main() -> None:
         description="Auto-extract labeled piece templates from starting-position board photos."
     )
     parser.add_argument("--images", nargs="+", required=True, help="Starting-position photos of your real board.")
-    parser.add_argument("--out-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
+    parser.add_argument("--out-dir", type=Path, default=REAL_REF_DIR)
     parser.add_argument("--auto", action="store_true", help="Use automatic CIELAB board corner detection.")
-    parser.add_argument("--pad-x", type=float, default=0.54, help="Outer horizontal border padding ratio (auto mode).")
-    parser.add_argument("--pad-y", type=float, default=0.40, help="Outer vertical border padding ratio (auto mode).")
+    parser.add_argument("--pad-x", type=float, default=REAL_BOARD_CFG.padding_x, help="Outer horizontal border padding ratio (auto mode).")
+    parser.add_argument("--pad-y", type=float, default=REAL_BOARD_CFG.padding_y, help="Outer vertical border padding ratio (auto mode).")
     parser.add_argument("--detected-only", action="store_true", help="Save only cleanly centered detected piece discs.")
     parser.add_argument("--flipped", action="store_true", help="Set if Red is at the TOP instead of the bottom.")
     args = parser.parse_args()
 
-    geom = BoardGeometry(cell_size=80, margin=70)
+    geom = BoardGeometry(cell_size=REAL_BOARD_CFG.cell_size, margin=REAL_BOARD_CFG.margin)
     init_board = fen_to_board(INITIAL_FEN)
     if args.flipped:
         init_board = [row[::-1] for row in init_board[::-1]]
@@ -57,30 +59,32 @@ def main() -> None:
             if corners is None:
                 print(f"[WARN] Auto corner detection failed for {img_path}; falling back to interactive click.")
                 corners = select_corners_interactive(bgr)
-                warped, _, _ = warp_board(bgr, corners, geom=geom)
+                warped, H, H_inv = warp_board(
+                    bgr, corners, geom=geom, board_padding_ratio=MANUAL_GRID_PADDING[0], board_padding_y=MANUAL_GRID_PADDING[1]
+                )
             else:
                 print(f"[INFO] {Path(img_path).name}: auto corners via {method}")
-                warped, _, _ = warp_board(
+                warped, H, H_inv = warp_board(
                     bgr,
                     corners,
                     geom=geom,
                     board_padding_ratio=args.pad_x,
                     board_padding_y=args.pad_y,
-                    auto_portrait=True,
+                    auto_portrait=REAL_BOARD_CFG.auto_portrait,
                 )
         else:
             print(f"[INFO] Click the 4 outer GRID corners (TL, TR, BR, BL) for: {img_path}")
             corners = select_corners_interactive(bgr)
-            warped, _, _ = warp_board(bgr, corners, geom=geom)
+            warped, H, H_inv = warp_board(
+                bgr, corners, geom=geom, board_padding_ratio=MANUAL_GRID_PADDING[0], board_padding_y=MANUAL_GRID_PADDING[1]
+            )
 
-        # Refine crop centers using Lab+Watershed disc detector so every piece is dead-centered!
-        detected = {(d.row, d.col): d for d in detect_pieces_lab_watershed(warped, geom=geom)}
-        # Auto-check if Red ended up on top (rows 0..4) instead of bottom
-        red_rows = [d.row for d in detected.values() if d.color_hint == "red"]
-        blk_rows = [d.row for d in detected.values() if d.color_hint == "black"]
-        if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
-            warped = cv2.rotate(warped, cv2.ROTATE_180)
-            detected = {(d.row, d.col): d for d in detect_pieces_lab_watershed(warped, geom=geom)}
+        # Refine crop centers using CIELAB + Distance-Transform Peaks so every piece is centered!
+        warped, H, H_inv, det_list, flipped = auto_orient_warped_board(
+            warped, H, H_inv, geom, lambda img: detect_pieces_lab_peaks(img, geom=geom)
+        )
+        detected = {(d.row, d.col): d for d in det_list}
+        if flipped:
             print(f"[INFO] {Path(img_path).name}: auto-rotated 180 deg so Red is at the bottom.")
 
         piece_r = geom.cell_size * 0.40

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Any, Callable, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -298,10 +298,43 @@ def warp_board(
     return warped, H, H_inv
 
 
+def make_r180_matrix(image_width: int, image_height: int) -> np.ndarray:
+    """Return the exact involutive 3x3 homogeneous matrix for cv2.ROTATE_180 on (width x height)."""
+    return np.array(
+        [
+            [-1.0, 0.0, float(image_width) - 1.0],
+            [0.0, -1.0, float(image_height) - 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+        dtype=np.float64,
+    )
+
+
+def auto_orient_warped_board(
+    warped_bgr: np.ndarray,
+    H: np.ndarray,
+    H_inv: np.ndarray,
+    geom: BoardGeometry,
+    detector_fn: Callable[[np.ndarray], List[Any]],
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, List[Any], bool]:
+    """Rotate warped board 180 deg if Red pieces appear on rows 0..4, updating H and H_inv consistently."""
+    detections = detector_fn(warped_bgr)
+    red_rows = [d.row for d in detections if d.color_hint == "red"]
+    blk_rows = [d.row for d in detections if d.color_hint == "black"]
+    if red_rows and blk_rows and (sum(red_rows) / len(red_rows)) < (sum(blk_rows) / len(blk_rows)):
+        warped_rot = cv2.rotate(warped_bgr, cv2.ROTATE_180)
+        R180 = make_r180_matrix(geom.image_width, geom.image_height)
+        H_new = R180 @ H
+        H_inv_new = H_inv @ R180
+        detections = detector_fn(warped_rot)
+        return warped_rot, H_new, H_inv_new, detections, True
+    return warped_bgr, H, H_inv, detections, False
+
+
 def select_corners_interactive(
-    image_bgr: np.ndarray, window_name: str = "Click 4 Board Corners (TL, TR, BR, BL)"
+    image_bgr: np.ndarray, window_name: str = "Click 4 Outer Grid Intersections (TL, TR, BR, BL)"
 ) -> np.ndarray:
-    """Interactive OpenCV fallback allowing the user to click 4 board corners."""
+    """Interactive OpenCV fallback allowing the user to click the four outer grid intersections."""
     display = image_bgr.copy()
     scale = min(1.0, 900.0 / max(display.shape[:2]))
     if scale < 1.0:

@@ -13,14 +13,16 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from src.config import INFERENCE_OUTPUTS_DIR, REAL_BOARD_CFG, REAL_CNN_ROT360_CKPT, REAL_REF_DIR
 from src.piece_recognizers import (
     BasePieceRecognizer,
     CNNPieceRecognizer,
     NCCTemplateRecognizer,
     SIFTPieceRecognizer,
+    load_piece_templates,
 )
 from src.pipeline import run_board_pipeline
-from src.xiangqi_constants import CLASS_TO_IDX, PIECE_CLASSES, PIECE_NAMES_EN, piece_folder_name
+from src.xiangqi_constants import CLASS_TO_IDX, PIECE_NAMES_EN
 
 
 def _parse_fixes(fix_args: list[str]) -> Dict[Tuple[int, int], Optional[str]]:
@@ -40,23 +42,11 @@ def _parse_fixes(fix_args: list[str]) -> Dict[Tuple[int, int], Optional[str]]:
     return fixes
 
 
-def _load_templates(ref_dir: Path) -> Dict[str, List[np.ndarray]]:
-    templates: Dict[str, List[np.ndarray]] = {}
-    for code in PIECE_CLASSES:
-        folder = ref_dir / piece_folder_name(code)
-        imgs = [cv2.imread(str(p)) for p in sorted(folder.glob("*.png")) + sorted(folder.glob("*.jpg"))]
-        imgs = [im for im in imgs if im is not None]
-        if not imgs:
-            raise FileNotFoundError(f"Missing real piece crops in {folder}. Run extract_reference_pieces.py first.")
-        templates[code] = imgs
-    return templates
-
-
 def _build_recognizer(kind: str, ref_dir: Path, weights: Path) -> BasePieceRecognizer:
     if kind == "sift":
-        return SIFTPieceRecognizer(_load_templates(ref_dir))
+        return SIFTPieceRecognizer(load_piece_templates(ref_dir))
     if kind == "ncc36":
-        return NCCTemplateRecognizer(_load_templates(ref_dir), num_angles=36)
+        return NCCTemplateRecognizer(load_piece_templates(ref_dir), num_angles=36)
     if kind == "cnn":
         if not weights.exists():
             raise FileNotFoundError(f"CNN weights not found at {weights}. Run scripts/train_real_model.py first.")
@@ -73,14 +63,18 @@ def main() -> None:
         default="sift",
         help="Recognizer backend: 'sift' (99.1% acc, zero training), 'cnn' (fastest), or 'ncc36'.",
     )
-    parser.add_argument("--ref-dir", type=Path, default=ROOT / "data" / "raw" / "reference_pieces")
-    parser.add_argument("--weights", type=Path, default=ROOT / "checkpoints" / "xiangqi_cnn_rot360.pt")
-    parser.add_argument("--out", type=Path, default=ROOT / "outputs" / "infer_result.png")
+    parser.add_argument("--ref-dir", type=Path, default=REAL_REF_DIR)
+    parser.add_argument("--weights", type=Path, default=REAL_CNN_ROT360_CKPT)
+    parser.add_argument("--out", type=Path, default=INFERENCE_OUTPUTS_DIR / "infer_result.png")
     parser.add_argument("--interactive", action="store_true", help="Click 4 board corners manually if auto fails.")
-    parser.add_argument("--detector", choices=["lab_watershed", "hough", "grid"], default="lab_watershed")
+    parser.add_argument(
+        "--detector",
+        choices=["lab_peaks", "lab_watershed", "hough", "grid"],
+        default="lab_peaks",
+    )
     parser.add_argument("--no-rules", action="store_true", help="Disable Xiangqi rule-constrained decoding.")
-    parser.add_argument("--pad-x", type=float, default=0.54, help="Horizontal outer board border ratio.")
-    parser.add_argument("--pad-y", type=float, default=0.40, help="Vertical outer board border ratio.")
+    parser.add_argument("--pad-x", type=float, default=REAL_BOARD_CFG.padding_x, help="Horizontal outer board border ratio.")
+    parser.add_argument("--pad-y", type=float, default=REAL_BOARD_CFG.padding_y, help="Vertical outer board border ratio.")
     parser.add_argument("--side", choices=["red", "black"], default="red", help="Side to suggest a move for.")
     parser.add_argument("--no-move", action="store_true", help="Skip best-move engine suggestion.")
     parser.add_argument("--engine", type=Path, default=None, help="Optional path to Pikafish / Fairy-Stockfish UCI binary.")
